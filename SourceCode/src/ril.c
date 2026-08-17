@@ -11,6 +11,7 @@
 
 #include "ril.h"
 #include "ril_urc.h"
+#include "UARTStream.h"
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
@@ -310,8 +311,8 @@ static RIL_ATSndError _RIL_WaitForResponse(char* lineCache, uint32_t timeOut,
                 lineCache[len] = 0;
 
                 // Check for echo if needed
-                if (checkEcho && !echoSeen && echoCmd != NULL) {
-                    if (Str_compareFix(lineCache, echoCmd, len) == 0) {
+                                    if (checkEcho && !echoSeen && echoCmd != NULL) {
+                                        if (strncmp(lineCache, echoCmd, len) == 0) {
                         RIL_LOG_TRACE("Echo seen: %s", lineCache);
                         echoSeen = true;
                         continue;
@@ -478,10 +479,11 @@ RIL_ATSndError _RIL_SendATCmd(const char* atCmd, uint32_t atCmdLen,
     }
     uint32_t absoluteTimeout = _RIL_GetCurrentTick() + timeOut;
 
-    // Prepare command: copy to buffer and append CRLF
-    Str_copyFix(lineCache, atCmd, atCmdLen);
-    lineCache[atCmdLen] = 0;
-    Str_append(lineCache, CRLF);
+    // Prepare command: copy to buffer and append CRLF (bounds-checked)
+    uint32_t copyLen = (atCmdLen < sizeof(lineCache)) ? atCmdLen : (sizeof(lineCache) - 1);
+    memcpy(lineCache, atCmd, copyLen);
+    lineCache[copyLen] = 0;
+    strncat(lineCache, CRLF, sizeof(lineCache) - copyLen - 1);
     const char* cmdWithCRLF = lineCache;
     uint32_t cmdLen = strlen(lineCache);
 
@@ -526,7 +528,7 @@ RIL_ATSndError _RIL_SendATCmd(const char* atCmd, uint32_t atCmdLen,
                     lineCache[len] = 0;
 
                     // Check for command echo
-                    if (!echoSeen && Str_compareFix(lineCache, cmdWithCRLF, len) == 0) {
+                                        if (!echoSeen && strncmp(lineCache, cmdWithCRLF, len) == 0) {
                         RIL_LOG_TRACE("Echo seen: %s", lineCache);
                         echoSeen = true;
                         continue;
@@ -702,13 +704,23 @@ static bool RIL_ParseURC(const char* line, RIL_URCInfo* urcInfo) {
         return false;
     }
 
-    Str_MultiResult ret;
-    const char* head = Str_findStrs(line, URC_STRINGS, URC_MAX, &ret);
-    if (!head) {
+    // Find which URC string appears first in the line (leftmost match)
+    int16_t urcIndex = -1;
+    const char* head = NULL;
+    for (int16_t i = 0; i < URC_MAX; i++) {
+        if (URC_STRINGS[i] != NULL) {
+            const char* found = strstr(line, URC_STRINGS[i]);
+            if (found != NULL && (head == NULL || found < head)) {
+                head = found;
+                urcIndex = i;
+            }
+        }
+    }
+    if (urcIndex < 0) {
         return false;
     }
 
-    urcInfo->urcType = ret.Position;
+    urcInfo->urcType = (RIL_URCType) urcIndex;
     urcInfo->paramCount = 0; // Reset parameter count
 
     const char* paramStart = strchr(line, ':'); // Find the start of parameters
@@ -717,7 +729,7 @@ static bool RIL_ParseURC(const char* line, RIL_URCInfo* urcInfo) {
 
     paramStart++; // Move past ':'
 
-    // Create a copy of parameter string for parsing (Param library modifies the string)
+    // Create a copy of parameter string for parsing (safe to modify)
     char paramBuffer[RIL_UTIL_PARAM_MAX_SIZE];
     size_t paramLen = strlen(paramStart);
     if (paramLen >= RIL_UTIL_PARAM_MAX_SIZE) {
@@ -726,16 +738,45 @@ static bool RIL_ParseURC(const char* line, RIL_URCInfo* urcInfo) {
     memcpy(paramBuffer, paramStart, paramLen);
     paramBuffer[paramLen] = '\0';
 
-    // Initialize Param cursor
-    Param_Cursor cursor;
-    Param_initCursor(&cursor, paramBuffer, paramLen, ',');
+    // Parse comma-separated parameters manually (replaces Param library)
+    char* token = paramBuffer;
+    while (token != NULL && *token != '\0' && urcInfo->paramCount < MAX_URC_PARAMS) {
+        // Skip leading whitespace
+        while (*token == ' ' || *token == '\t') {
+            token++;
+        }
 
-    // Parse parameters using Param library
-    Param param;
-    while (Param_next(&cursor, &param) && urcInfo->paramCount < MAX_URC_PARAMS) {
-        // Copy parsed parameter to URC info
-        urcInfo->params[urcInfo->paramCount] = param.Value;
+        // Find end of current parameter (comma or end of string)
+        char* end = strchr(token, ',');
+        if (end != NULL) {
+            *end = '\0';
+        }
+
+        // Trim trailing whitespace
+        size_t tokenLen = strlen(token);
+        while (tokenLen > 0 && (token[tokenLen - 1] == ' ' || token[tokenLen - 1] == '\t')) {
+            token[tokenLen - 1] = '\0';
+            tokenLen--;
+        }
+
+        // Strip surrounding double quotes if present
+        if (tokenLen >= 2 && token[0] == '"' && token[tokenLen - 1] == '"') {
+            memmove(token, token + 1, tokenLen - 2);
+            tokenLen -= 2;
+            token[tokenLen] = '\0';
+        }
+
+        // Copy parameter value into URC info (with bounds check)
+        RIL_ParamValue* param = &urcInfo->params[urcInfo->paramCount];
+        uint8_t copyLen = (tokenLen < sizeof(param->str)) ? (uint8_t) tokenLen
+                                                          : (uint8_t) (sizeof(param->str) - 1);
+        memcpy(param->str, token, copyLen);
+        param->str[copyLen] = '\0';
+        param->len = copyLen;
         urcInfo->paramCount++;
+
+        // Advance to next parameter
+        token = (end != NULL) ? (end + 1) : NULL;
     }
 
     return true;

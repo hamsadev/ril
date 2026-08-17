@@ -1,12 +1,13 @@
 #ifndef _RIL_URC_H_
 #define _RIL_URC_H_
 
-#include "Param.h"
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define MAX_URC_PARAMS 8 // Maximum number of parameters a URC can have
 #define RIL_UTIL_PARAM_MAX_SIZE 512
+#define RIL_PARAM_MAX_LEN 64 // Maximum length of a single parameter value string
 
 // Define the list of URCs with activation flags and AT commands
 #define URC_LIST                                                                                   \
@@ -90,10 +91,19 @@ static const uint8_t URC_ENABLE_FLAGS[] = {
 #undef X
 };
 
+/**
+ * @brief Simple parameter value type replacing the Param library dependency
+ *        Stores the parameter as a null-terminated string
+ */
+typedef struct {
+    char str[RIL_PARAM_MAX_LEN]; /**< Parameter value as string */
+    uint8_t len;                 /**< Length of the string (excluding null terminator) */
+} RIL_ParamValue;
+
 typedef struct {
     RIL_URCType urcType;                // URC type identifier
     uint8_t paramCount;                 // Number of extracted parameters
-    Param_Value params[MAX_URC_PARAMS]; // Array of extracted parameters using Param library
+    RIL_ParamValue params[MAX_URC_PARAMS]; // Array of extracted parameters
 } RIL_URCInfo;
 
 #endif // _RIL_URC_H_
