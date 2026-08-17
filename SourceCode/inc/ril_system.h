@@ -70,9 +70,10 @@ RIL_ATSndError RIL_SYS_GetCoreVersion(char* coreVersion);
 /**
  * @brief Retrieves a complete system report with all available information.
  * @param report [out] A formatted string containing all system details.
+ * @param reportSize [in] Size of the report buffer in bytes.
  * @return RIL_ATSndError
  */
-RIL_ATSndError RIL_SYS_GetFullSystemReport(char* report);
+RIL_ATSndError RIL_SYS_GetFullSystemReport(char* report, uint32_t reportSize);
 
 /**
  * @brief Powers off the module.

@@ -218,7 +218,8 @@ static int32_t ATResponse_IP_Handler(char* line, uint32_t len, void* userdata) {
         int parsed =
             sscanf(head, "+QIACT: %d,%d,%d,\"%15[^\"]\"", &cid, &ctx_state, &ctx_type, temp_ip);
         if (parsed >= 4) {
-            strcpy(ip, temp_ip);
+            strncpy(ip, temp_ip, 15);
+            ip[15] = '\0';
         }
         return RIL_ATRSP_CONTINUE;
     }

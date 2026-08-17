@@ -1,3 +1,5 @@
+#include <stdio.h>
+#include <string.h>
 #include "ril_telephony.h"
 #include "ril.h"
 #include "ril_util.h"
@@ -38,7 +40,7 @@ RIL_ATSndError RIL_Telephony_Dial(uint8_t type, char* phoneNumber, Enum_CallStat
         return -1;
     }
     memset(strAT, 0x0, sizeof(strAT));
-    sprintf(strAT, "ATD%s;", phoneNumber);
+    snprintf(strAT, sizeof(strAT), "ATD%s;", phoneNumber);
     return RIL_SendATCmd(strAT, strlen(strAT), Telephony_Dial_AT_handler, (void*) result, 0);
 }
 

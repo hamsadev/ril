@@ -492,15 +492,17 @@ static bool ConvTimeStampToString(LIB_SMS_TimeStampStruct* pTimeStamp, char* pSt
         return false;
     }
 
-    iLen = sprintf(pString, "%02u/%02u/%02u,%02u:%02u:%02u", (pTimeStamp->uYear),
-                   (pTimeStamp->uMonth), (pTimeStamp->uDay), (pTimeStamp->uHour),
-                   (pTimeStamp->uMinute), (pTimeStamp->uSecond));
+    iLen = snprintf(pString, uStrLen, "%02u/%02u/%02u,%02u:%02u:%02u", (pTimeStamp->uYear),
+                    (pTimeStamp->uMonth), (pTimeStamp->uDay), (pTimeStamp->uHour),
+                    (pTimeStamp->uMinute), (pTimeStamp->uSecond));
 
     iTimeZone = (pTimeStamp->iTimeZone);
-    if (iTimeZone < 0) {
-        sprintf((pString + iLen), "%02d", iTimeZone);
-    } else {
-        sprintf((pString + iLen), "+%02d", iTimeZone);
+    if (iLen >= 0 && (uint32_t) iLen < uStrLen) {
+        if (iTimeZone < 0) {
+            snprintf((pString + iLen), (uStrLen - (uint32_t) iLen), "%02d", iTimeZone);
+        } else {
+            snprintf((pString + iLen), (uStrLen - (uint32_t) iLen), "+%02d", iTimeZone);
+        }
     }
 
     RIL_LOG_TRACE("Enter ConvTimeStampToString,SUCCESS. pString:%s", pString);
@@ -1111,7 +1113,7 @@ static int32_t CmdSetStorageInfo(uint8_t uStoType, uint32_t* pUsed, uint32_t* pT
     // Get SMS storage's name refer to <uStoType>
     SMS_GET_STORAGE_NAME(uStoType, aStoName);
 
-    iLen = sprintf(aCmd, "AT+CPMS=\"%s\",\"%s\",\"%s\"", aStoName, aStoName, aStoName);
+    iLen = snprintf(aCmd, sizeof(aCmd), "AT+CPMS=\"%s\",\"%s\",\"%s\"", aStoName, aStoName, aStoName);
 
     (sUserData.uHdlrType) = HDLR_TYPE_CPMS_SET_CMD;
     (sUserData.pUserData) = (void*) (&sInfo);
@@ -1190,7 +1192,7 @@ static int32_t CmdReadPDUMsg(uint32_t uIndex, ST_RIL_SMS_PDUInfo* pPDU) {
     (sUserData.uHdlrType) = HDLR_TYPE_CMGR_PDU_CMD;
     (sUserData.pUserData) = pPDU;
 
-    iLen = sprintf(aCmd, "AT+CMGR=%u", uCoreIdx);
+    iLen = snprintf(aCmd, sizeof(aCmd), "AT+CMGR=%u", uCoreIdx);
     iResult = RIL_SendATCmd(aCmd, iLen, SMS_CMD_GeneralHandler, &sUserData, 0);
     if (iResult != RIL_ATRSP_SUCCESS) {
         RIL_LOG_TRACE("Enter CmdReadPDUMsg,FAIL! CMD: %s execute FAIL!", aCmd);
@@ -1262,7 +1264,7 @@ static int32_t CmdSendPDUMsg(char* pPDUStr, uint32_t uPDUStrLen, uint32_t* pMsgR
     (sUserData.uHdlrType) = HDLR_TYPE_CMGS_PDU_CMD;
     (sUserData.pUserData) = &sInfo;
 
-    iLen = sprintf(aCmd, "AT+CMGS=%d", uTPDULen);
+    iLen = snprintf(aCmd, sizeof(aCmd), "AT+CMGS=%d", uTPDULen);
     iResult = RIL_SendATCmd(aCmd, iLen, SMS_CMD_GeneralHandler, &sUserData, 0);
     if (iResult != RIL_ATRSP_SUCCESS) {
         RIL_LOG_TRACE("Enter CmdSendPDUMsg,FAIL! CMD: %s execute FAIL!", aCmd);
@@ -1900,7 +1902,7 @@ int32_t RIL_SMS_DeleteSMS(uint32_t uIndex, Enum_RIL_SMS_DeleteFlag eDelFlag) {
     SMS_SET_PDU_MODE(iResult, "RIL_SMS_DeleteSMS");
 
     // Delete SMS use AT+CMGD=<index>,<delflag>
-    iLen = sprintf(aCmd, "AT+CMGD=%d,%d", uIndex, eDelFlag);
+    iLen = snprintf(aCmd, sizeof(aCmd), "AT+CMGD=%d,%d", uIndex, eDelFlag);
     iResult = RIL_SendATCmd(aCmd, iLen, NULL, NULL, 0);
 
     RIL_LOG_TRACE(
