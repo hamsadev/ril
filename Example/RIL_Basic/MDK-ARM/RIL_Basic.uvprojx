@@ -10,13 +10,13 @@
       <TargetName>RIL_Basic</TargetName>
       <ToolsetNumber>0x4</ToolsetNumber>
       <ToolsetName>ARM-ADS</ToolsetName>
-      <pCCUsed>6210000::V6.21::ARMCLANG</pCCUsed>
+      <pCCUsed>6240000::V6.24::ARMCLANG</pCCUsed>
       <uAC6>1</uAC6>
       <TargetOption>
         <TargetCommonOption>
           <Device>STM32F407ZGTx</Device>
           <Vendor>STMicroelectronics</Vendor>
-          <PackID>Keil.STM32F4xx_DFP.3.0.0</PackID>
+          <PackID>Keil.STM32F4xx_DFP.3.1.1</PackID>
           <PackURL>https://www.keil.com/pack/</PackURL>
           <Cpu>IRAM(0x20000000-0x2001BFFF) IRAM2(0x2001C000-0x2001FFFF) IROM(0x8000000-0x80FFFFF)  CLOCK(25000000) FPU2 CPUTYPE("Cortex-M4") TZ</Cpu>
           <FlashUtilSpec></FlashUtilSpec>
@@ -340,7 +340,7 @@
               <MiscControls></MiscControls>
               <Define>USE_HAL_DRIVER,STM32F407xx</Define>
               <Undefine></Undefine>
-              <IncludePath>../Core/Inc;../Drivers/STM32F4xx_HAL_Driver/Inc;../Drivers/STM32F4xx_HAL_Driver/Inc/Legacy;../Drivers/CMSIS/Device/ST/STM32F4xx/Include;../Drivers/CMSIS/Include;../../../SourceCode/inc;../Libs/SerialLog;../Libs/Stream;../Libs/UARTStream;../Libs/Param;../Libs/Str</IncludePath>
+              <IncludePath>../Core/Inc;../Drivers/STM32F4xx_HAL_Driver/Inc;../Drivers/STM32F4xx_HAL_Driver/Inc/Legacy;../Drivers/CMSIS/Device/ST/STM32F4xx/Include;../Drivers/CMSIS/Include;../../../SourceCode/inc;../Libs/SerialLog;../Libs/Stream;../Libs/UARTStream</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -786,26 +786,6 @@
               <FileName>UARTStream.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\Libs\UARTStream\UARTStream.c</FilePath>
-            </File>
-          </Files>
-        </Group>
-        <Group>
-          <GroupName>Param</GroupName>
-          <Files>
-            <File>
-              <FileName>Param.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>..\Libs\Param\Param.c</FilePath>
-            </File>
-          </Files>
-        </Group>
-        <Group>
-          <GroupName>Str</GroupName>
-          <Files>
-            <File>
-              <FileName>Str.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>..\Libs\Str\Str.c</FilePath>
             </File>
           </Files>
         </Group>
