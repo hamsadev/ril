@@ -66,6 +66,8 @@ typedef struct {
     uint8_t* buffer;              /**< Buffer to store data (NULL for stream mode) */
     uint32_t bufferSize;          /**< Buffer capacity in bytes */
     uint32_t bufferUsed;          /**< Number of bytes currently used in buffer */
+    uint32_t expectedBytes;       /**< Payload length announced by CONNECT <len> */
+    uint32_t bytesProcessed;      /**< Payload bytes already forwarded/stored */
     RIL_FILE_DataCB dataCallback; /**< User data callback (NULL for copy-to-buf mode) */
     void* userData;               /**< User context for callback */
 } _BufCtx;
@@ -108,19 +110,40 @@ static void process_data(_BufCtx* ctx, const char* data, uint32_t len) {
  */
 static int32_t cb_copy(char* line, uint32_t len, void* userData) {
     _BufCtx* ctx = userData;
-    uint32_t* connectCount = ctx->userData;
 
     /* Skip control responses */
-    if (*connectCount == 0 && strncmp(line, "CONNECT", 7) == 0) {
-        sscanf(line, "CONNECT %" SCNu32, connectCount);
-        RIL_SetOperationBinary(*connectCount);
+    if (ctx->expectedBytes == 0 && len >= 7u && strncmp(line, "CONNECT", 7) == 0) {
+        uint32_t cnt = 0;
+        if (sscanf(line, "CONNECT %" SCNu32, &cnt) == 1 && cnt > 0u) {
+            ctx->expectedBytes = cnt;
+            RIL_SetOperationBinary((uint16_t) cnt);
+        }
+        return RIL_ATRSP_CONTINUE;
+    }
+
+    /* While binary payload is still expected, never inspect payload bytes for "OK" */
+    if (ctx->expectedBytes > 0u && ctx->bytesProcessed < ctx->expectedBytes) {
+        uint32_t rem = ctx->expectedBytes - ctx->bytesProcessed;
+        uint32_t take = (len <= rem) ? len : rem;
+        process_data(ctx, line, take);
+        ctx->bytesProcessed += take;
+
+        /* If AT OK was concatenated right after the payload in the same buffer */
+        if (len > rem && (len - rem) >= 2u && strncmp(line + len - 2, "OK", 2) == 0) {
+            return RIL_ATRSP_SUCCESS;
+        }
+        return RIL_ATRSP_CONTINUE;
+    }
+
+    /* Skip QFDWL summary line (+QFDWL: <size>,<checksum>) in stream mode */
+    if (ctx->expectedBytes == 0u && len >= 7u && strncmp(line, "+QFDWL:", 7) == 0) {
         return RIL_ATRSP_CONTINUE;
     }
 
     /* End of stream - OK response */
-    if (strncmp(line + len - 2, "OK", 2) == 0) {
+    if (len >= 2u && strncmp(line + len - 2, "OK", 2) == 0) {
         len -= 2;
-        if (len > 0) {
+        if (len > 0u) {
             line[len] = '\0';
             process_data(ctx, line, len);
         }
@@ -199,11 +222,16 @@ static int32_t cb_QFLST(char* line, uint32_t len, void* ud) {
         void* ctx;
     }* p = ud;
 
-    /* Parse file entries starting with quote */
-    if (*line == '\"') {
+    if (len == 2u && strncmp(line, "OK", 2) == 0) {
+        return RIL_ATRSP_SUCCESS;
+    }
+
+    /* Parse file entries in format +QFLST: "filename",size or "filename",size */
+    const char* q = strchr(line, '\"');
+    if (q != NULL) {
         char n[64];
-        uint32_t s;
-        if (sscanf(line, "\"%63[^\"]\",%u", n, &s) == 2)
+        uint32_t s = 0;
+        if (sscanf(q, "\"%63[^\"]\",%" SCNu32, n, &s) == 2)
             p->cb(n, s, p->ctx);
     }
     return RIL_ATRSP_CONTINUE;
@@ -448,17 +476,33 @@ RIL_FILE_Err RIL_FILE_Read(RIL_FILE_Handle h, uint8_t* buf, uint32_t len, uint32
         .buffer = buf,        /* Buffer to store read data */
         .bufferSize = len,    /* Buffer capacity in bytes */
         .bufferUsed = 0,      /* Number of bytes currently used in buffer */
+        .expectedBytes = 0,
+        .bytesProcessed = 0,
         .dataCallback = NULL, /* User data callback */
-        .userData = act,      /* User context */
+        .userData = NULL,
     };
 
-    if (RIL_SendATCmd(cmd, strlen(cmd), cb_copy, &ctx, 30000) != RIL_AT_SUCCESS) {
-        RIL_FILE_Err err = map_err(RIL_AT_GetErrCode());
+    RIL_ATSndError atRes = RIL_SendATCmd(cmd, strlen(cmd), cb_copy, &ctx, 30000);
+    *act = ctx.bufferUsed;
+    if (atRes != RIL_AT_SUCCESS) {
+        int rawCode = RIL_AT_GetErrCode();
+        RIL_FILE_Err err = (atRes == RIL_AT_TIMEOUT)
+                               ? RIL_FILE_ERR_TIMEOUT
+                               : ((rawCode != 0) ? map_err(rawCode) : RIL_FILE_ERR_UNKNOWN);
+        RIL_FILE_LOG_WARN("QFREAD h=%d req=%lu atRes=%d rawErr=%d err=%d exp=%lu proc=%lu used=%lu",
+                          (int) h, (unsigned long) len, (int) atRes, rawCode, (int) err,
+                          (unsigned long) ctx.expectedBytes, (unsigned long) ctx.bytesProcessed,
+                          (unsigned long) ctx.bufferUsed);
         if (err == RIL_FILE_ERR_EOF) {
             return RIL_FILE_OK;
         } else {
             return err;
         }
+    }
+    if (ctx.bufferUsed == 0u) {
+        RIL_FILE_LOG_WARN("QFREAD h=%d req=%lu returned 0 bytes (exp=%lu proc=%lu)",
+                          (int) h, (unsigned long) len,
+                          (unsigned long) ctx.expectedBytes, (unsigned long) ctx.bytesProcessed);
     }
 
     return RIL_FILE_OK;

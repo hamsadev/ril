@@ -70,14 +70,14 @@ bool Ql_HexStrToInt(uint8_t* str, uint32_t* val) {
                 or a  null  pointer  if  the specified string is not found.
 ******************************************************************************/
 char* Ql_RIL_FindString(char* line, uint32_t len, char* str) {
-    int32_t i;
-    int32_t slen;
+    uint32_t i;
+    uint32_t slen;
     char* p;
 
     if ((NULL == line) || (NULL == str))
         return NULL;
 
-    slen = strlen(str);
+    slen = (uint32_t) strlen(str);
     if (slen > len) {
         return NULL;
     }

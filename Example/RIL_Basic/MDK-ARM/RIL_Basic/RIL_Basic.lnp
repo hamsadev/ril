@@ -36,14 +36,13 @@
 "ril_basic\ril_socket.o"
 "ril_basic\ril_system.o"
 "ril_basic\ril_telephony.o"
+"ril_basic\ril_transport_uartstream.o"
 "ril_basic\ril_util.o"
 "ril_basic\seriallog.o"
 "ril_basic\inputstream.o"
 "ril_basic\outputstream.o"
 "ril_basic\streambuffer.o"
 "ril_basic\uartstream.o"
-"ril_basic\param.o"
-"ril_basic\str.o"
 --strict --scatter "RIL_Basic\RIL_Basic.sct"
 --summary_stderr --info summarysizes --map --load_addr_map_info --xref --callgraph --symbols
 --info sizes --info totals --info unused --info veneers

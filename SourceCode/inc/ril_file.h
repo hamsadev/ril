@@ -35,21 +35,42 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define RIL_FILE_LOG_ENABLE 1
-#define RIL_FILE_LOG_VERBOSE 1
+#ifndef RIL_FILE_LOG_ENABLE
+#define RIL_FILE_LOG_ENABLE RIL_LOG_ENABLE
+#endif
 
 #if RIL_FILE_LOG_ENABLE
-#define RIL_FILE_LOG_WARN(fmt, ...) logWarn(fmt, ##__VA_ARGS__)
-#define RIL_FILE_LOG_ERROR(fmt, ...) logError(fmt, ##__VA_ARGS__)
-#define RIL_FILE_LOG_DEBUG(fmt, ...) logDebug(fmt, ##__VA_ARGS__)
-#define RIL_FILE_LOG_INFO(fmt, ...) logInfo(fmt, ##__VA_ARGS__)
-#define RIL_FILE_LOG_TRACE(fmt, ...) logTrace(fmt, ##__VA_ARGS__)
+#ifndef RIL_FILE_LOG_WARN
+#define RIL_FILE_LOG_WARN(fmt, ...) RIL_LOG_WARN(fmt, ##__VA_ARGS__)
+#endif
+#ifndef RIL_FILE_LOG_ERROR
+#define RIL_FILE_LOG_ERROR(fmt, ...) RIL_LOG_ERROR(fmt, ##__VA_ARGS__)
+#endif
+#ifndef RIL_FILE_LOG_DEBUG
+#define RIL_FILE_LOG_DEBUG(fmt, ...) RIL_LOG_DEBUG(fmt, ##__VA_ARGS__)
+#endif
+#ifndef RIL_FILE_LOG_INFO
+#define RIL_FILE_LOG_INFO(fmt, ...) RIL_LOG_INFO(fmt, ##__VA_ARGS__)
+#endif
+#ifndef RIL_FILE_LOG_TRACE
+#define RIL_FILE_LOG_TRACE(fmt, ...) RIL_LOG_TRACE(fmt, ##__VA_ARGS__)
+#endif
 #else
-#define RIL_FILE_LOG_WARN(fmt, ...)
-#define RIL_FILE_LOG_ERROR(fmt, ...)
-#define RIL_FILE_LOG_DEBUG(fmt, ...)
-#define RIL_FILE_LOG_INFO(fmt, ...)
-#define RIL_FILE_LOG_TRACE(fmt, ...)
+#ifndef RIL_FILE_LOG_WARN
+#define RIL_FILE_LOG_WARN(fmt, ...) ((void) 0)
+#endif
+#ifndef RIL_FILE_LOG_ERROR
+#define RIL_FILE_LOG_ERROR(fmt, ...) ((void) 0)
+#endif
+#ifndef RIL_FILE_LOG_DEBUG
+#define RIL_FILE_LOG_DEBUG(fmt, ...) ((void) 0)
+#endif
+#ifndef RIL_FILE_LOG_INFO
+#define RIL_FILE_LOG_INFO(fmt, ...) ((void) 0)
+#endif
+#ifndef RIL_FILE_LOG_TRACE
+#define RIL_FILE_LOG_TRACE(fmt, ...) ((void) 0)
+#endif
 #endif
 
 /**

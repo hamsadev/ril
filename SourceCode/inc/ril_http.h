@@ -131,7 +131,7 @@ RIL_HTTP_Err RIL_HTTP_CfgContextId(RIL_HTTPClient* cli, uint8_t cid);
  * @param cli Pointer to client context
  * @param sslctx SSL context ID (0=HTTP, 1-5=HTTPS)
  * @return RIL_HTTP_OK on success, error code on failure
- * @note Executes AT+QHTTPCFG="sslctxid",<cid>,<sslctx>
+ * @note Executes AT+QHTTPCFG="sslctxid",<sslctx>
  */
 RIL_HTTP_Err RIL_HTTP_CfgSSL(RIL_HTTPClient* cli, uint8_t sslctx);
 

@@ -40,7 +40,7 @@ RIL_ATSndError RIL_SYS_GetModel(char* model) {
 RIL_ATSndError RIL_SYS_GetSerialNumber(char* serial) {
     if (serial == NULL)
         return RIL_AT_INVALID_PARAM;
-    return RIL_SendATCmd("AT+CGSN=2", 10, ATResponse_Handler, (void*)serial, 0);
+    return RIL_SendATCmd(RIL_STR("AT+CGSN=2"), ATResponse_Handler, (void*) serial, 0);
 }
 
 RIL_ATSndError RIL_SYS_GetCCID(char* ccid) {
@@ -72,39 +72,44 @@ RIL_ATSndError RIL_SYS_GetFullSystemReport(char* report, uint32_t reportSize) {
     if (report == NULL || reportSize == 0)
         return RIL_AT_INVALID_PARAM;
 
-    char imei[32] = { 0 };
-    char firmware[64] = { 0 };
-    char manufacturer[32] = { 0 };
-    char model[32] = { 0 };
-    char serial[32] = { 0 };
-    char ccid[32] = { 0 };
-    char coreVersion[32] = { 0 };
+    static const struct {
+        const char* label;
+        RIL_ATSndError (*getter)(char*);
+    } items[] = {
+        {"IMEI", RIL_SYS_GetIMEI},
+        {"Firmware Version", RIL_SYS_GetFirmwareVersion},
+        {"Manufacturer", RIL_SYS_GetManufacturer},
+        {"Model", RIL_SYS_GetModel},
+        {"Serial Number", RIL_SYS_GetSerialNumber},
+        {"SIM CCID", RIL_SYS_GetCCID},
+        {"Core Version", RIL_SYS_GetCoreVersion},
+    };
 
-    RIL_SYS_GetIMEI(imei);
-    RIL_SYS_GetFirmwareVersion(firmware);
-    RIL_SYS_GetManufacturer(manufacturer);
-    RIL_SYS_GetModel(model);
-    RIL_SYS_GetSerialNumber(serial);
-    RIL_SYS_GetCCID(ccid);
-    RIL_SYS_GetCoreVersion(coreVersion);
+    uint32_t pos = 0;
+    int n = snprintf(report, reportSize, "System Report:\n");
+    if (n > 0) {
+        pos = ((uint32_t) n < reportSize) ? (uint32_t) n : (reportSize - 1u);
+    }
 
-    snprintf(report, reportSize,
-        "System Report:\n"
-        "IMEI: %s\n"
-        "Firmware Version: %s\n"
-        "Manufacturer: %s\n"
-        "Model: %s\n"
-        "Serial Number: %s\n"
-        "SIM CCID: %s\n"
-        "Core Version: %s\n",
-        imei, firmware, manufacturer, model, serial, ccid, coreVersion);
+    char field[64];
+    for (size_t i = 0; i < sizeof(items) / sizeof(items[0]); i++) {
+        memset(field, 0, sizeof(field));
+        items[i].getter(field);
+        if (pos < reportSize - 1u) {
+            n = snprintf(report + pos, reportSize - pos, "%s: %s\n", items[i].label, field);
+            if (n > 0) {
+                uint32_t adv = (uint32_t) n;
+                pos = (pos + adv < reportSize) ? (pos + adv) : (reportSize - 1u);
+            }
+        }
+    }
 
     return RIL_AT_SUCCESS;
 }
 
 RIL_ATSndError RIL_SYS_GetPowerSupply(uint32_t* capacity, uint32_t* voltage) {
     RIL_ATSndError ret;
-    ST_SysPower PowerSupply;
+    ST_SysPower PowerSupply = {0};
 
     ret = RIL_SendATCmd("AT+CBC", 6, Power_ATResponse_Hanlder, (void*)&PowerSupply, 0);
     if (RIL_AT_SUCCESS == ret) {
@@ -115,12 +120,15 @@ RIL_ATSndError RIL_SYS_GetPowerSupply(uint32_t* capacity, uint32_t* voltage) {
 }
 
 static int32_t ATResponse_Handler(char* line, uint32_t len, void* param) {
-    char* _param = (char*)param;
+    char* _param = (char*) param;
 
-    int cmpRet = NULL;
-    cmpRet = strncmp(line, "OK", len);
-    if (!cmpRet) {
+    if (len == 2u && strncmp(line, "OK", 2) == 0) {
         return RIL_ATRSP_SUCCESS;
+    }
+
+    if (_param != NULL && len > 0u) {
+        memcpy(_param, line, len);
+        _param[len] = '\0';
     }
 
     return RIL_ATRSP_CONTINUE; // continue wait
@@ -129,49 +137,53 @@ static int32_t ATResponse_Handler(char* line, uint32_t len, void* param) {
 static int32_t Power_ATResponse_Hanlder(char* line, uint32_t len, void* param) {
     ST_SysPower* PowerSupply;
 
-    PowerSupply = (ST_SysPower*)param;
+    PowerSupply = (ST_SysPower*) param;
     char* head = strstr(line, "+CBC:"); // continue wait
     if (head) {
         char strTmp[10];
-        char* p1, * p2;
+        char* p1;
+        char* p2;
         p1 = strstr(head, ":");
-        p2 = strstr(p1 + 1, ",");
+        p2 = (p1 != NULL) ? strstr(p1 + 1, ",") : NULL;
         if (p1 && p2) {
             p1 = p2;
             p2 = strstr(p1 + 1, ",");
             if (p1 && p2) {
+                size_t cLen = (size_t) (p2 - p1 - 1);
+                if (cLen >= sizeof(strTmp)) {
+                    cLen = sizeof(strTmp) - 1u;
+                }
                 memset(strTmp, 0x0, sizeof(strTmp));
-                memcpy(strTmp, p1 + 1, p2 - p1 - 1);
+                memcpy(strTmp, p1 + 1, cLen);
                 PowerSupply->capacity = atoi(strTmp);
                 p1 = p2;
                 p2 = strstr(p1 + 1, "\r\n");
-                if (p1 && p2) {
-                    memset(strTmp, 0x0, sizeof(strTmp));
-                    memcpy(strTmp, p1 + 1, p2 - p1 - 1);
-                    PowerSupply->voltage = atoi(strTmp);
+                size_t vLen = (p2 != NULL) ? (size_t) (p2 - p1 - 1) : strlen(p1 + 1);
+                if (vLen >= sizeof(strTmp)) {
+                    vLen = sizeof(strTmp) - 1u;
                 }
+                memset(strTmp, 0x0, sizeof(strTmp));
+                memcpy(strTmp, p1 + 1, vLen);
+                PowerSupply->voltage = atoi(strTmp);
             }
         }
         return RIL_ATRSP_CONTINUE;
     }
 
-    int cmpRet = strncmp(line, "OK", len);
-    if (cmpRet) {
+    if (len == 2u && strncmp(line, "OK", 2) == 0) {
         return RIL_ATRSP_SUCCESS;
     }
 
     return RIL_ATRSP_CONTINUE; // continue wait
 }
 
-
 static int32_t PowerOff_ATResponse_Handler(char* line, uint32_t len, void* param) {
-    int cmpRet = strncmp(line, "OK", len);
-    if (cmpRet) {
+    (void) param;
+    if (len == 2u && strncmp(line, "OK", 2) == 0) {
         return RIL_ATRSP_CONTINUE;
     }
 
-    cmpRet = strncmp(line, "POWERED DOWN", len);
-    if (cmpRet) {
+    if (len == 12u && strncmp(line, "POWERED DOWN", 12) == 0) {
         return RIL_ATRSP_SUCCESS;
     }
 

@@ -2,6 +2,43 @@
 #include <stdlib.h>
 #include <string.h>
 
+static uint16_t packGsm7Septets(const uint8_t* src, uint16_t septetCount, uint8_t* dst,
+                                uint16_t dstMax) {
+    uint16_t outIdx = 0;
+    for (uint16_t i = 0; i < septetCount; i++) {
+        uint8_t shift = (uint8_t) (i % 8u);
+        if (shift == 7u) {
+            continue;
+        }
+        uint8_t cur = (uint8_t) (src[i] & 0x7Fu);
+        uint8_t next = (i + 1u < septetCount) ? (uint8_t) (src[i + 1u] & 0x7Fu) : 0u;
+        if (outIdx >= dstMax) {
+            return 0;
+        }
+        dst[outIdx++] = (uint8_t) ((cur >> shift) | (uint8_t) (next << (7u - shift)));
+    }
+    return outIdx;
+}
+
+static uint16_t unpackGsm7Septets(const uint8_t* src, uint16_t srcMaxBytes, uint16_t septetCount,
+                                  uint8_t skipSeptets, uint8_t* dst, uint16_t dstMax) {
+    uint16_t outIdx = 0;
+    for (uint16_t i = skipSeptets; i < septetCount; i++) {
+        uint16_t bitPos = (uint16_t) (i * 7u);
+        uint16_t byteIdx = (uint16_t) (bitPos / 8u);
+        uint8_t bitOff = (uint8_t) (bitPos % 8u);
+        if (byteIdx >= srcMaxBytes || outIdx >= dstMax) {
+            break;
+        }
+        uint8_t val = (uint8_t) ((src[byteIdx] >> bitOff) & 0x7Fu);
+        if (bitOff > 1u && (byteIdx + 1u) < srcMaxBytes) {
+            val |= (uint8_t) ((src[byteIdx + 1u] << (8u - bitOff)) & 0x7Fu);
+        }
+        dst[outIdx++] = (uint8_t) (val & 0x7Fu);
+    }
+    return outIdx;
+}
+
 bool LIB_SMS_IsValidHexStr(char* pHexStr, uint16_t uHexStrLen) {
     uint16_t i = 0;
 
@@ -244,6 +281,10 @@ bool LIB_SMS_ConvCharSetToAlpha(LIB_SMS_CharSetEnum eCharSet, uint8_t* pSrc, uin
             }
         }
         break;
+
+    case LIB_SMS_CHARSET_INVALID:
+    default:
+        return false;
     }
 
     // Update destination length
@@ -505,29 +546,52 @@ bool LIB_SMS_DecodePDUStr(char* pPDUStr, uint16_t uPDUStrLen, LIB_SMS_PDUParamSt
 
         // Get user data
         uLen = aOct[uOffset++];
-        if (LIB_SMS_GET_UDHI_IN_PDU(pParam->uFO)) {
-            // Handle UDH (User Data Header)
-            uint8_t uUDHLen = aOct[uOffset++];
-            if (uUDHLen >= 5) // Minimum UDH length for concatenated messages
-            {
-                if (0x00 == aOct[uOffset] || 0x08 == aOct[uOffset]) // IEI for concatenated messages
-                {
-                    pDeliver->sConSMSParam.uMsgRef = aOct[uOffset + 1];
-                    pDeliver->sConSMSParam.uMsgTot = aOct[uOffset + 2];
-                    pDeliver->sConSMSParam.uMsgSeg = aOct[uOffset + 3];
+        uint8_t uAlpha = 0;
+        LIB_SMS_DecodeDCS(pDeliver->uDCS, NULL, &uAlpha, NULL, NULL);
+        if (uAlpha == LIB_SMS_DCS_ALPHA_DEFAULT) {
+            uint8_t skipSeptets = 0;
+            uint16_t udStartOffset = uOffset;
+            if (LIB_SMS_GET_UDHI_IN_PDU(pParam->uFO)) {
+                uint8_t uUDHLen = aOct[uOffset];
+                if (uUDHLen >= 5 && (uOffset + 1u + 4u) < uOctLen) {
+                    if (0x00 == aOct[uOffset + 1u] || 0x08 == aOct[uOffset + 1u]) {
+                        pDeliver->sConSMSParam.uMsgRef = aOct[uOffset + 2u];
+                        pDeliver->sConSMSParam.uMsgTot = aOct[uOffset + 3u];
+                        pDeliver->sConSMSParam.uMsgSeg = aOct[uOffset + 4u];
+                    }
+                }
+                skipSeptets = (uint8_t) ((((uint16_t) (uUDHLen + 1u) * 8u) + 6u) / 7u);
+            }
+            if (uLen > skipSeptets && udStartOffset < uOctLen) {
+                pDeliver->sUserData.uLen = unpackGsm7Septets(
+                    &aOct[udStartOffset], (uint16_t) (uOctLen - udStartOffset), uLen, skipSeptets,
+                    pDeliver->sUserData.aUserData, sizeof(pDeliver->sUserData.aUserData));
+            }
+        } else {
+            if (LIB_SMS_GET_UDHI_IN_PDU(pParam->uFO)) {
+                uint8_t uUDHLen = aOct[uOffset++];
+                if (uUDHLen >= 5) {
+                    if (0x00 == aOct[uOffset] || 0x08 == aOct[uOffset]) {
+                        pDeliver->sConSMSParam.uMsgRef = aOct[uOffset + 1];
+                        pDeliver->sConSMSParam.uMsgTot = aOct[uOffset + 2];
+                        pDeliver->sConSMSParam.uMsgSeg = aOct[uOffset + 3];
+                    }
+                }
+                uOffset += uUDHLen;
+                if (uLen >= (uint8_t) (uUDHLen + 1u)) {
+                    uLen -= (uint8_t) (uUDHLen + 1u);
+                } else {
+                    uLen = 0;
                 }
             }
-            uOffset += uUDHLen;
-            uLen -= (uUDHLen + 1);
-        }
-
-        // Copy user data
-        if (uLen > 0) {
-            uint16_t i;
-            for (i = 0; i < uLen; i++) {
-                pDeliver->sUserData.aUserData[i] = aOct[uOffset++];
+            if (uLen > 0) {
+                uint16_t copyLen = (uLen < (uOctLen - uOffset)) ? uLen : (uint16_t) (uOctLen - uOffset);
+                if (copyLen > sizeof(pDeliver->sUserData.aUserData)) {
+                    copyLen = sizeof(pDeliver->sUserData.aUserData);
+                }
+                memcpy(pDeliver->sUserData.aUserData, &aOct[uOffset], copyLen);
+                pDeliver->sUserData.uLen = copyLen;
             }
-            pDeliver->sUserData.uLen = uLen;
         }
         break;
     }
@@ -593,29 +657,52 @@ bool LIB_SMS_DecodePDUStr(char* pPDUStr, uint16_t uPDUStrLen, LIB_SMS_PDUParamSt
 
         // Get user data
         uLen = aOct[uOffset++];
-        if (LIB_SMS_GET_UDHI_IN_PDU(pParam->uFO)) {
-            // Handle UDH (User Data Header)
-            uint8_t uUDHLen = aOct[uOffset++];
-            if (uUDHLen >= 5) // Minimum UDH length for concatenated messages
-            {
-                if (0x00 == aOct[uOffset] || 0x08 == aOct[uOffset]) // IEI for concatenated messages
-                {
-                    pSubmit->sConSMSParam.uMsgRef = aOct[uOffset + 1];
-                    pSubmit->sConSMSParam.uMsgTot = aOct[uOffset + 2];
-                    pSubmit->sConSMSParam.uMsgSeg = aOct[uOffset + 3];
+        uint8_t uAlpha = 0;
+        LIB_SMS_DecodeDCS(pSubmit->uDCS, NULL, &uAlpha, NULL, NULL);
+        if (uAlpha == LIB_SMS_DCS_ALPHA_DEFAULT) {
+            uint8_t skipSeptets = 0;
+            uint16_t udStartOffset = uOffset;
+            if (LIB_SMS_GET_UDHI_IN_PDU(pParam->uFO)) {
+                uint8_t uUDHLen = aOct[uOffset];
+                if (uUDHLen >= 5 && (uOffset + 1u + 4u) < uOctLen) {
+                    if (0x00 == aOct[uOffset + 1u] || 0x08 == aOct[uOffset + 1u]) {
+                        pSubmit->sConSMSParam.uMsgRef = aOct[uOffset + 2u];
+                        pSubmit->sConSMSParam.uMsgTot = aOct[uOffset + 3u];
+                        pSubmit->sConSMSParam.uMsgSeg = aOct[uOffset + 4u];
+                    }
+                }
+                skipSeptets = (uint8_t) ((((uint16_t) (uUDHLen + 1u) * 8u) + 6u) / 7u);
+            }
+            if (uLen > skipSeptets && udStartOffset < uOctLen) {
+                pSubmit->sUserData.uLen = unpackGsm7Septets(
+                    &aOct[udStartOffset], (uint16_t) (uOctLen - udStartOffset), uLen, skipSeptets,
+                    pSubmit->sUserData.aUserData, sizeof(pSubmit->sUserData.aUserData));
+            }
+        } else {
+            if (LIB_SMS_GET_UDHI_IN_PDU(pParam->uFO)) {
+                uint8_t uUDHLen = aOct[uOffset++];
+                if (uUDHLen >= 5) {
+                    if (0x00 == aOct[uOffset] || 0x08 == aOct[uOffset]) {
+                        pSubmit->sConSMSParam.uMsgRef = aOct[uOffset + 1];
+                        pSubmit->sConSMSParam.uMsgTot = aOct[uOffset + 2];
+                        pSubmit->sConSMSParam.uMsgSeg = aOct[uOffset + 3];
+                    }
+                }
+                uOffset += uUDHLen;
+                if (uLen >= (uint8_t) (uUDHLen + 1u)) {
+                    uLen -= (uint8_t) (uUDHLen + 1u);
+                } else {
+                    uLen = 0;
                 }
             }
-            uOffset += uUDHLen;
-            uLen -= (uUDHLen + 1);
-        }
-
-        // Copy user data
-        if (uLen > 0) {
-            uint16_t i;
-            for (i = 0; i < uLen; i++) {
-                pSubmit->sUserData.aUserData[i] = aOct[uOffset++];
+            if (uLen > 0) {
+                uint16_t copyLen = (uLen < (uOctLen - uOffset)) ? uLen : (uint16_t) (uOctLen - uOffset);
+                if (copyLen > sizeof(pSubmit->sUserData.aUserData)) {
+                    copyLen = sizeof(pSubmit->sUserData.aUserData);
+                }
+                memcpy(pSubmit->sUserData.aUserData, &aOct[uOffset], copyLen);
+                pSubmit->sUserData.uLen = copyLen;
             }
-            pSubmit->sUserData.uLen = uLen;
         }
         break;
     }
@@ -635,6 +722,23 @@ bool LIB_SMS_EncodeSubmitPDU(LIB_SMS_PDUParamStruct* pParam, LIB_SMS_PDUInfoStru
     uint8_t* pPDUOct = pInfo->aPDUOct;
     uint32_t uPDULen = 0;
 
+    // 0. Encode SMSC Address (SCA)
+    if (0 == pParam->sSCA.uLen) {
+        pPDUOct[uPDULen++] = 0x00;
+    } else {
+        uint8_t scaDigits = pParam->sSCA.uLen;
+        uint8_t scaOctets = (uint8_t) ((scaDigits + 1u) / 2u);
+        pPDUOct[uPDULen++] = (uint8_t) (1u + scaOctets);
+        pPDUOct[uPDULen++] = pParam->sSCA.uType;
+        for (uint8_t i = 0; i < scaDigits; i += 2u) {
+            uint8_t low = (uint8_t) (pParam->sSCA.aNumber[i] - '0');
+            uint8_t high = (i + 1u < scaDigits)
+                               ? (uint8_t) (pParam->sSCA.aNumber[i + 1u] - '0')
+                               : 0x0Fu;
+            pPDUOct[uPDULen++] = (uint8_t) ((low & 0x0Fu) | ((high & 0x0Fu) << 4));
+        }
+    }
+
     // 1. Encode First Octet (FO)
     pPDUOct[uPDULen++] = pParam->uFO;
 
@@ -642,11 +746,23 @@ bool LIB_SMS_EncodeSubmitPDU(LIB_SMS_PDUParamStruct* pParam, LIB_SMS_PDUInfoStru
     pPDUOct[uPDULen++] = pParam->sParam.sSubmitParam.sConSMSParam.uMsgRef;
 
     // 3. Encode Destination Address (DA)
-    pPDUOct[uPDULen++] = pParam->sParam.sSubmitParam.sDA.uLen;
-    pPDUOct[uPDULen++] = pParam->sParam.sSubmitParam.sDA.uType;
-    memcpy(&pPDUOct[uPDULen], pParam->sParam.sSubmitParam.sDA.aNumber,
-           pParam->sParam.sSubmitParam.sDA.uLen);
-    uPDULen += pParam->sParam.sSubmitParam.sDA.uLen;
+    uint8_t daLen = pParam->sParam.sSubmitParam.sDA.uLen;
+    uint8_t daType = pParam->sParam.sSubmitParam.sDA.uType;
+    pPDUOct[uPDULen++] = daLen;
+    pPDUOct[uPDULen++] = daType;
+    if (LIB_SMS_PHONE_NUMBER_TYPE_ALPHANUMERIC == (daType & 0x70)) {
+        uint8_t uBytes = (uint8_t) ((daLen + 1u) / 2u);
+        memcpy(&pPDUOct[uPDULen], pParam->sParam.sSubmitParam.sDA.aNumber, uBytes);
+        uPDULen += uBytes;
+    } else {
+        for (uint8_t i = 0; i < daLen; i += 2u) {
+            uint8_t low = (uint8_t) (pParam->sParam.sSubmitParam.sDA.aNumber[i] - '0');
+            uint8_t high = (i + 1u < daLen)
+                               ? (uint8_t) (pParam->sParam.sSubmitParam.sDA.aNumber[i + 1u] - '0')
+                               : 0x0Fu;
+            pPDUOct[uPDULen++] = (uint8_t) ((low & 0x0Fu) | ((high & 0x0Fu) << 4));
+        }
+    }
 
     // 4. Encode Protocol Identifier (PID)
     pPDUOct[uPDULen++] = pParam->sParam.sSubmitParam.uPID;
@@ -666,13 +782,27 @@ bool LIB_SMS_EncodeSubmitPDU(LIB_SMS_PDUParamStruct* pParam, LIB_SMS_PDUInfoStru
         }
     }
 
-    // 7. Encode User Data Length (UDL)
-    pPDUOct[uPDULen++] = pParam->sParam.sSubmitParam.sUserData.uLen;
+    // 7. Encode User Data Length (UDL) and User Data (UD)
+    uint8_t uAlpha = 0;
+    LIB_SMS_DecodeDCS(pParam->sParam.sSubmitParam.uDCS, NULL, &uAlpha, NULL, NULL);
+    uint16_t rawLen = pParam->sParam.sSubmitParam.sUserData.uLen;
+    pPDUOct[uPDULen++] = (uint8_t) rawLen;
 
-    // 8. Encode User Data (UD)
-    memcpy(&pPDUOct[uPDULen], pParam->sParam.sSubmitParam.sUserData.aUserData,
-           pParam->sParam.sSubmitParam.sUserData.uLen);
-    uPDULen += pParam->sParam.sSubmitParam.sUserData.uLen;
+    if (uAlpha == LIB_SMS_DCS_ALPHA_DEFAULT) {
+        uint16_t packedLen = packGsm7Septets(
+            pParam->sParam.sSubmitParam.sUserData.aUserData, rawLen, &pPDUOct[uPDULen],
+            (uint16_t) (sizeof(pInfo->aPDUOct) - uPDULen));
+        if (rawLen > 0u && packedLen == 0u) {
+            return false;
+        }
+        uPDULen += packedLen;
+    } else {
+        if ((uPDULen + rawLen) > sizeof(pInfo->aPDUOct)) {
+            return false;
+        }
+        memcpy(&pPDUOct[uPDULen], pParam->sParam.sSubmitParam.sUserData.aUserData, rawLen);
+        uPDULen += rawLen;
+    }
 
     // Set the total PDU length
     pInfo->uLen = uPDULen;

@@ -122,17 +122,13 @@ RIL_HTTP_Err RIL_HTTP_CfgContextId(RIL_HTTPClient* cli, uint8_t cid) {
  * @param cli Pointer to client context
  * @param sslctx SSL context ID (0=HTTP, 1-5=HTTPS)
  * @return RIL_HTTP_OK on success, error code on failure
- * @details Updates the client context and sends AT+QHTTPCFG="sslctxid",<cid>,<sslctx>
+ * @details Updates the client context and sends AT+QHTTPCFG="sslctxid",<sslctx>
  */
 RIL_HTTP_Err RIL_HTTP_CfgSSL(RIL_HTTPClient* cli, uint8_t sslctx) {
     if (!cli)
         return RIL_HTTP_ERR_ARG;
     cli->sslctx = sslctx;
-    char cmd[64];
-    snprintf(cmd, sizeof(cmd), "AT+QHTTPCFG=\"sslctxid\",%u,%u", cli->cid, sslctx);
-    return (RIL_SendATCmd(cmd, strlen(cmd), NULL, NULL, 10000) == RIL_AT_SUCCESS)
-               ? RIL_HTTP_OK
-               : RIL_HTTP_ERR_TIMEOUT;
+    return cfg_u8("AT+QHTTPCFG=\"sslctxid\",%u", sslctx);
 }
 
 /**
@@ -322,11 +318,12 @@ RIL_HTTP_Err RIL_HTTP_SetURL(RIL_HTTPClient* cli, const char* url, uint16_t time
     if (len == 0 || len > 65535)
         return RIL_HTTP_ERR_ARG;
 
-    RIL_LOG_TRACE("RIL_HTTP_SetURL, url: %s, len: %zu, timeoutSec: %u", url, len, timeoutSec);
+    RIL_LOG_TRACE("RIL_HTTP_SetURL, url: %s, len: %lu, timeoutSec: %u", url, (unsigned long) len,
+                  timeoutSec);
 
     /* Phase 1: Announce URL length and timeout, wait for CONNECT */
     char cmd[48];
-    snprintf(cmd, sizeof(cmd), "AT+QHTTPURL=%zu,%u", len, timeoutSec);
+    snprintf(cmd, sizeof(cmd), "AT+QHTTPURL=%lu,%u", (unsigned long) len, timeoutSec);
 
     if (RIL_SendATCmd(cmd, strlen(cmd), AT_QHTTPURL, NULL, (timeoutSec + 5) * 1000) !=
         RIL_AT_SUCCESS)
@@ -487,9 +484,9 @@ static int32_t AT_QHTTPPOST_CONNECT(char* line, uint32_t len, void* userData) {
  * @param rspTimeSec Timeout for response in seconds
  * @return RIL_HTTP_OK on success, error code on failure
  * @details Performs a two-phase POST operation:
- *          Phase 1: Send AT+QHTTPPOST=<inputTimeSec>,<bodyLen> and wait for CONNECT
+ *          Phase 1: Send AT+QHTTPPOST=<bodyLen>,<inputTimeSec>,<rspTimeSec> and wait for CONNECT
  *          Phase 2: Send body data and wait for URC response
- *          According to Quectel Application Note v1.1, Section 4.3.
+ *          According to Quectel EC200U HTTP(S) AT Commands Manual.
  */
 RIL_HTTP_Err RIL_HTTP_Post(RIL_HTTPClient* cli, const void* body, uint32_t bodyLen,
                            uint16_t inputTimeSec, uint16_t rspTimeSec) {
@@ -498,7 +495,8 @@ RIL_HTTP_Err RIL_HTTP_Post(RIL_HTTPClient* cli, const void* body, uint32_t bodyL
 
     /* Phase 1: Send POST command and wait for CONNECT prompt */
     char cmd[48];
-    snprintf(cmd, sizeof(cmd), "AT+QHTTPPOST=%u,%u", inputTimeSec, bodyLen);
+    snprintf(cmd, sizeof(cmd), "AT+QHTTPPOST=%lu,%u,%u", (unsigned long) bodyLen, inputTimeSec,
+             rspTimeSec);
 
     if (RIL_SendATCmd(cmd, strlen(cmd), AT_QHTTPPOST_CONNECT, NULL, (inputTimeSec + 5) * 1000) !=
         RIL_AT_SUCCESS)
@@ -543,9 +541,9 @@ static int32_t AT_QHTTPPUT(char* line, uint32_t len, void* userData) {
  * @param rspTimeSec Timeout for response in seconds
  * @return RIL_HTTP_OK on success, error code on failure
  * @details Performs a two-phase PUT operation:
- *          Phase 1: Send AT+QHTTPPUT=<inputTimeSec>,<bodyLen> and wait for CONNECT
+ *          Phase 1: Send AT+QHTTPPUT=<bodyLen>,<inputTimeSec>,<rspTimeSec> and wait for CONNECT
  *          Phase 2: Send body data and wait for URC response
- *          According to Quectel Application Note v1.1, Section 4.4.
+ *          According to Quectel EC200U HTTP(S) AT Commands Manual.
  */
 RIL_HTTP_Err RIL_HTTP_Put(RIL_HTTPClient* cli, const void* body, uint32_t bodyLen,
                           uint16_t inputTimeSec, uint16_t rspTimeSec) {
@@ -554,7 +552,8 @@ RIL_HTTP_Err RIL_HTTP_Put(RIL_HTTPClient* cli, const void* body, uint32_t bodyLe
 
     /* Phase 1: Send PUT command and wait for CONNECT prompt */
     char cmd[48];
-    snprintf(cmd, sizeof(cmd), "AT+QHTTPPUT=%u,%u", inputTimeSec, bodyLen);
+    snprintf(cmd, sizeof(cmd), "AT+QHTTPPUT=%lu,%u,%u", (unsigned long) bodyLen, inputTimeSec,
+             rspTimeSec);
 
     if (RIL_SendATCmd(cmd, strlen(cmd), AT_QHTTPPOST_CONNECT, NULL, (inputTimeSec + 5) * 1000) !=
         RIL_AT_SUCCESS)
@@ -703,13 +702,24 @@ static int32_t cb_copyData(char* line, uint32_t len, void* ud) {
     }
 
     /* Skip control tokens */
-    if (!strcmp(line, "CONNECT") || !strcmp(line, "OK"))
+    if ((strncmp(line, "CONNECT", 7) == 0 &&
+         (len == 7u || line[7] == '\r' || line[7] == '\n')) ||
+        (strncmp(line, "OK", 2) == 0 && (len == 2u || line[2] == '\r' || line[2] == '\n')))
         return RIL_ATRSP_CONTINUE;
 
     /* Process payload data */
     const uint8_t* src = (const uint8_t*) line;
     while (len) {
         uint32_t space = c->cap - c->used;
+        if (space == 0u) {
+            if (c->cb) {
+                c->cb(c->buf, c->cap, c->usr);
+                c->used = 0;
+                space = c->cap;
+            } else {
+                break; /* Buffer full in non-streaming mode; discard remainder */
+            }
+        }
         uint32_t take = (len < space) ? len : space;
 
         if (take)
@@ -867,12 +877,13 @@ RIL_HTTP_Err RIL_HTTP_ReadFileStream(RIL_HTTPClient* cli, const char* fileName, 
     if (RIL_FILE_Open(fileName, RIL_FILE_MODE_READONLY, &fh) != RIL_FILE_OK)
         return RIL_HTTP_ERR; /* Could extend error mapping if needed */
 
-    uint8_t scratch[chunkSize];
+    uint8_t scratch[256];
+    uint32_t readLen = (chunkSize < sizeof(scratch)) ? chunkSize : (uint32_t) sizeof(scratch);
 
     /* Phase 2: Read file in chunks and stream to user */
     while (1) {
         uint32_t got = 0;
-        RIL_FILE_Err fe = RIL_FILE_Read(fh, scratch, chunkSize, &got);
+        RIL_FILE_Err fe = RIL_FILE_Read(fh, scratch, readLen, &got);
 
         if (fe == RIL_FILE_OK && got) {
             if (!cb(scratch, got, userCtx)) {

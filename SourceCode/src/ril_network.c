@@ -18,10 +18,13 @@
 static int32_t ATResponse_CREG_Handler(char* line, uint32_t len, void* userdata) {
     char* head = strstr(line, "+CREG:");
     if (head) {
-        int32_t n = 0;
-        int32_t* state = (int32_t*) userdata;
+        int n = 0;
+        int s = 0;
+        RIL_NW_State* state = (RIL_NW_State*) userdata;
         // EC200U format: +CREG: n,stat[,lac,ci[,act]]
-        sscanf(head, "+CREG: %d,%d", &n, state);
+        if (state != NULL && sscanf(head, "+CREG: %d,%d", &n, &s) == 2) {
+            *state = (RIL_NW_State) s;
+        }
         return RIL_ATRSP_CONTINUE;
     }
 
@@ -47,10 +50,13 @@ RIL_ATSndError RIL_NW_GetGSMState(RIL_NW_State* stat) {
 static int32_t ATResponse_CGREG_Handler(char* line, uint32_t len, void* userdata) {
     char* head = strstr(line, "+CGREG:");
     if (head) {
-        int32_t n = 0;
-        int32_t* state = (int32_t*) userdata;
+        int n = 0;
+        int s = 0;
+        RIL_NW_State* state = (RIL_NW_State*) userdata;
         // EC200U format: +CGREG: n,stat[,lac,ci[,act,rac]]
-        sscanf(head, "+CGREG: %d,%d", &n, state);
+        if (state != NULL && sscanf(head, "+CGREG: %d,%d", &n, &s) == 2) {
+            *state = (RIL_NW_State) s;
+        }
         return RIL_ATRSP_CONTINUE;
     }
 
@@ -129,7 +135,7 @@ RIL_ATSndError RIL_NW_SetAPNEx(uint8_t pdp_id, RIL_NW_AuthType authType,
         return RIL_AT_INVALID_PARAM;
     }
 
-    char strAT[512];
+    char strAT[256];
     // EC200U Format:
     // AT+QICSGP=<contextID>,<context_type>,"<APN>"[,"<username>","<password>"[,<authentication>]]
     uint32_t len = snprintf(strAT, sizeof(strAT), "AT+QICSGP=%d,%d,\"%s\",\"%s\",\"%s\",%d", pdp_id,
@@ -159,7 +165,7 @@ RIL_ATSndError RIL_NW_SetAPN(uint8_t pdp_id, RIL_NW_ContextType contextType, cha
         return RIL_AT_INVALID_PARAM;
     }
 
-    char strAT[512];
+    char strAT[192];
     // EC200U Format:
     // AT+CGDCONT=<contextID>[,<context_type>,"<APN>"]
     uint32_t len =
@@ -251,20 +257,23 @@ static int32_t ATResponse_QNTP_Handler(char* line, uint32_t len, void* userdata)
     if (strncmp(line, "OK", 2) == 0) {
         ret = RIL_ATRSP_CONTINUE;
     } else if (strncmp(line, "+QNTP:", 6) == 0) {
-        int _err;
-        int* err = userdata == NULL ? &_err : (int*) userdata;
+        int _err = 0;
+        RIL_NW_Error* errOut = (RIL_NW_Error*) userdata;
 
         //+QNTP: <err>,"<time>"
-        uint8_t parsed = sscanf(line, "+QNTP: %d,\"%*[^\"]\"", err);
+        int parsed = sscanf(line, "+QNTP: %d,\"%*[^\"]\"", &_err);
         if (parsed == 1) {
             ret = RIL_ATRSP_SUCCESS;
         } else {
-            parsed = sscanf(line, "+QNTP: %d", err);
+            parsed = sscanf(line, "+QNTP: %d", &_err);
             if (parsed == 1) {
                 ret = RIL_ATRSP_FAILED;
             }
         }
-        RIL_AT_SetErrCode(*err);
+        if (errOut != NULL) {
+            *errOut = (RIL_NW_Error) _err;
+        }
+        RIL_AT_SetErrCode((uint16_t) _err);
     }
 
     return ret;
@@ -364,7 +373,7 @@ static int32_t ATRsp_COPS_Handler(char* line, uint32_t len, void* param) {
         } else { // Format: +COPS: 0
             *pStr = '\0';
         }
-        return RIL_ATRSP_SUCCESS;
+        return RIL_ATRSP_CONTINUE;
     }
 
     int cmpRet = strncmp(line, "OK", len);
@@ -395,7 +404,7 @@ static int32_t ATResponse_ExtSignal_Handler(char* line, uint32_t len, void* user
     if (head) {
         char sysmode[10] = {0};
         // EC200U format: +QCSQ: "sysmode",rssi,rsrp,sinr,rsrq
-        sscanf(head, "+QCSQ: \"%9[^\"]\",,%d,%d,%d,%d", sysmode, &signalInfo->rssi,
+        sscanf(head, "+QCSQ: \"%9[^\"]\",%d,%d,%d,%d", sysmode, &signalInfo->rssi,
                &signalInfo->rsrp, &signalInfo->sinr, &signalInfo->rsrq);
         return RIL_ATRSP_CONTINUE;
     }
@@ -425,7 +434,10 @@ static int32_t ATResponse_AccessTech_Handler(char* line, uint32_t len, void* use
     if (head) {
         int n = 0, stat = 0, act_val = 0;
         // Try to parse with access technology: +CREG: n,stat[,lac,ci[,act]]
-        int parsed = sscanf(head, "+CREG: %d,%d,%*d,%*d,%d", &n, &stat, &act_val);
+        int parsed = sscanf(head, "+CREG: %d,%d,\"%*[^\"]\",\"%*[^\"]\",%d", &n, &stat, &act_val);
+        if (parsed < 3) {
+            parsed = sscanf(head, "+CREG: %d,%d,%*d,%*d,%d", &n, &stat, &act_val);
+        }
         if (parsed >= 3) {
             *act = (RIL_NW_AccessTech) act_val;
         }
@@ -469,7 +481,7 @@ RIL_ATSndError RIL_NW_SetRegistrationURC(bool enable) {
         snprintf(strAT, sizeof(strAT), "AT+CREG=0");
     }
 
-    return RIL_SendATCmd(strAT, sizeof(strAT) - 1, ATResponse_Simple_Handler, NULL,
+    return RIL_SendATCmd(strAT, strlen(strAT), ATResponse_Simple_Handler, NULL,
                          EC200U_TIMEOUT_NETWORK_REG);
 }
 

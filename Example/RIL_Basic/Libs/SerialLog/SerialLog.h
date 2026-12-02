@@ -6,9 +6,9 @@
 #include <stdarg.h>
 #include <stdio.h>
 
-#define UART_STREAM_BUFFER_TX_SIZE 		(512)
+#define UART_STREAM_BUFFER_TX_SIZE 		(2048)
 #define UART_STREAM_BUFFER_RX_SIZE 		(512)
-#define UART_STREAM_LINE_MAX_LEN 		UART_STREAM_BUFFER_RX_SIZE
+#define UART_STREAM_LINE_MAX_LEN 		(512)
 
 void SerialLog_print(const char *format, ...);
 void SerialLog_Init(UART_HandleTypeDef *huart);

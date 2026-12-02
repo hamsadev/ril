@@ -4,30 +4,35 @@
 #include "ril.h"
 #include "ril_util.h"
 #include <stdint.h>
-#include <stdio.h>
 
 static int32_t Telephony_Dial_AT_handler(char* line, uint32_t len, void* userdata) {
-    int8_t cmpRet = strncmp(line, "NO DIALTONE", len);
-    if (!cmpRet) {
-        (*(int32_t*) userdata) = CALL_STATE_NO_DIALTONE;
+    Enum_CallState* state = (Enum_CallState*) userdata;
+
+    if (len == 11u && strncmp(line, "NO DIALTONE", 11) == 0) {
+        if (state != NULL) {
+            *state = CALL_STATE_NO_DIALTONE;
+        }
         return RIL_ATRSP_SUCCESS;
     }
 
-    cmpRet = strncmp(line, "BUSY", len);
-    if (!cmpRet) {
-        (*(int32_t*) userdata) = CALL_STATE_BUSY;
+    if (len == 4u && strncmp(line, "BUSY", 4) == 0) {
+        if (state != NULL) {
+            *state = CALL_STATE_BUSY;
+        }
         return RIL_ATRSP_SUCCESS;
     }
 
-    cmpRet = strncmp(line, "NO CARRIER", len);
-    if (!cmpRet) {
-        (*(int32_t*) userdata) = CALL_STATE_NO_CARRIER;
+    if (len == 10u && strncmp(line, "NO CARRIER", 10) == 0) {
+        if (state != NULL) {
+            *state = CALL_STATE_NO_CARRIER;
+        }
         return RIL_ATRSP_SUCCESS;
     }
 
-    cmpRet = strncmp(line, "OK", len);
-    if (!cmpRet) {
-        (*(int32_t*) userdata) = CALL_STATE_OK;
+    if (len == 2u && strncmp(line, "OK", 2) == 0) {
+        if (state != NULL) {
+            *state = CALL_STATE_OK;
+        }
         return RIL_ATRSP_SUCCESS;
     }
 
@@ -35,9 +40,10 @@ static int32_t Telephony_Dial_AT_handler(char* line, uint32_t len, void* userdat
 }
 
 RIL_ATSndError RIL_Telephony_Dial(uint8_t type, char* phoneNumber, Enum_CallState* result) {
+    (void) type;
     char strAT[40];
     if (NULL == phoneNumber) {
-        return -1;
+        return RIL_AT_INVALID_PARAM;
     }
     memset(strAT, 0x0, sizeof(strAT));
     snprintf(strAT, sizeof(strAT), "ATD%s;", phoneNumber);
@@ -45,16 +51,18 @@ RIL_ATSndError RIL_Telephony_Dial(uint8_t type, char* phoneNumber, Enum_CallStat
 }
 
 static int32_t Telephony_Answer_AT_handler(char* line, uint32_t len, void* userdata) {
-    int8_t cmpRet;
-    cmpRet = strncmp(line, "OK", len);
-    if (!cmpRet) {
-        (*(int32_t*) userdata) = CALL_STATE_OK;
+    int32_t* state = (int32_t*) userdata;
+    if (len == 2u && strncmp(line, "OK", 2) == 0) {
+        if (state != NULL) {
+            *state = CALL_STATE_OK;
+        }
         return RIL_ATRSP_SUCCESS;
     }
 
-    cmpRet = strncmp(line, "NO CARRIER", len);
-    if (!cmpRet) {
-        (*(int32_t*) userdata) = CALL_STATE_NO_CARRIER;
+    if (len == 10u && strncmp(line, "NO CARRIER", 10) == 0) {
+        if (state != NULL) {
+            *state = CALL_STATE_NO_CARRIER;
+        }
         return RIL_ATRSP_SUCCESS;
     }
 

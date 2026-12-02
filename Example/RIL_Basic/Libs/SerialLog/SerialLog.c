@@ -1,10 +1,15 @@
 #include "SerialLog.h"
 
+#define SERIALLOG_CRIT_ENTER() uint32_t _sl_primask = __get_PRIMASK(); __disable_irq()
+#define SERIALLOG_CRIT_EXIT()  __set_PRIMASK(_sl_primask)
+#define SERIALLOG_ISR_LINE_MAX (128u)
+
 typedef struct {
     UARTStream dbg;
     uint8_t rxBuffer[UART_STREAM_BUFFER_RX_SIZE];
     uint8_t txBuffer[UART_STREAM_BUFFER_TX_SIZE];
-    char DBG_BUFFER[UART_STREAM_LINE_MAX_LEN]; // TODO: maybe dynamic or in stack
+    char DBG_BUFFER[UART_STREAM_LINE_MAX_LEN];
+    char ISR_BUFFER[SERIALLOG_ISR_LINE_MAX];
     UART_HandleTypeDef* _huart;
     uint8_t initalized : 1;
 } SerialLog;
@@ -36,7 +41,9 @@ void SerialLog_Routine(void) {
         return;
     }
 
+    SERIALLOG_CRIT_ENTER();
     OStream_flush(&serialLog.dbg.Output);
+    SERIALLOG_CRIT_EXIT();
 }
 
 void SerialLog_ForceFlush(void) {
@@ -44,7 +51,27 @@ void SerialLog_ForceFlush(void) {
         return;
     }
 
-    OStream_flushBlocking(&serialLog.dbg.Output);
+    uint32_t start = HAL_GetTick();
+    while ((HAL_GetTick() - start) < 200u) {
+        SERIALLOG_CRIT_ENTER();
+        Stream_LenType pending = OStream_pendingBytes(&serialLog.dbg.Output);
+        if (pending > 0) {
+            OStream_flush(&serialLog.dbg.Output);
+        }
+        SERIALLOG_CRIT_EXIT();
+        if (pending == 0) {
+            break;
+        }
+    }
+}
+
+static void _SerialLog_WriteOutput(const char* buf, uint32_t len) {
+    SERIALLOG_CRIT_ENTER();
+    if (OStream_space(&serialLog.dbg.Output) >= (Stream_LenType) len) {
+        OStream_writeBytes(&serialLog.dbg.Output, (uint8_t*) buf, (Stream_LenType) len);
+    }
+    OStream_flush(&serialLog.dbg.Output);
+    SERIALLOG_CRIT_EXIT();
 }
 
 void SerialLog_print(const char* format, ...) {
@@ -55,15 +82,47 @@ void SerialLog_print(const char* format, ...) {
     va_list args;
     va_start(args, format);
 
-    uint32_t len = vsnprintf(serialLog.DBG_BUFFER, UART_STREAM_LINE_MAX_LEN, format, args);
-    serialLog.DBG_BUFFER[len] = 0;
-    if (len == 0) {
+    if (__get_IPSR() != 0u) {
+        SERIALLOG_CRIT_ENTER();
+        int ret = vsnprintf(serialLog.ISR_BUFFER, sizeof(serialLog.ISR_BUFFER), format, args);
         va_end(args);
+        if (ret > 0) {
+            uint32_t len = (ret >= (int) sizeof(serialLog.ISR_BUFFER))
+                               ? (sizeof(serialLog.ISR_BUFFER) - 1u)
+                               : (uint32_t) ret;
+            if (OStream_space(&serialLog.dbg.Output) >= (Stream_LenType) len) {
+                OStream_writeBytes(&serialLog.dbg.Output, (uint8_t*) serialLog.ISR_BUFFER,
+                                   (Stream_LenType) len);
+            }
+            OStream_flush(&serialLog.dbg.Output);
+        }
+        SERIALLOG_CRIT_EXIT();
         return;
     }
 
-    OStream_writeBytes(&serialLog.dbg.Output, (uint8_t*) serialLog.DBG_BUFFER, len);
-    OStream_flush(&serialLog.dbg.Output);
-
+    int ret = vsnprintf(serialLog.DBG_BUFFER, sizeof(serialLog.DBG_BUFFER), format, args);
     va_end(args);
+
+    if (ret <= 0) {
+        return;
+    }
+    uint32_t len = (ret >= (int) sizeof(serialLog.DBG_BUFFER))
+                       ? (sizeof(serialLog.DBG_BUFFER) - 1u)
+                       : (uint32_t) ret;
+
+    /* In thread context, wait briefly if TX ring buffer is temporarily full */
+    uint32_t start = HAL_GetTick();
+    while ((HAL_GetTick() - start) < 50u) {
+        SERIALLOG_CRIT_ENTER();
+        Stream_LenType space = OStream_space(&serialLog.dbg.Output);
+        if (space < (Stream_LenType) len) {
+            OStream_flush(&serialLog.dbg.Output);
+        }
+        SERIALLOG_CRIT_EXIT();
+        if (space >= (Stream_LenType) len) {
+            break;
+        }
+    }
+
+    _SerialLog_WriteOutput(serialLog.DBG_BUFFER, len);
 }

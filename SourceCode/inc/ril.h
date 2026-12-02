@@ -1,30 +1,16 @@
 #ifndef _RIL_H_
 #define _RIL_H_
 
-#define RIL_RX_STREAM_SIZE 512
-#define RIL_TX_STREAM_SIZE 512
-
-#include "StreamBuffer.h"
-#include "log.h"
+#include "ril_config_defaults.h"
 #include "ril_error.h"
+#include "ril_transport.h"
 #include "ril_urc.h"
 #include <stdbool.h>
+#include <stdint.h>
 
-#define RIL_USE_OS 0
-#define RIL_LOG_ENABLE 0
-
-#if RIL_LOG_ENABLE
-#define RIL_LOG_TRACE(fmt, ...) logTrace(fmt, ##__VA_ARGS__)
-#define RIL_LOG_WARN(fmt, ...) logWarn(fmt, ##__VA_ARGS__)
-#define RIL_LOG_ERROR(fmt, ...) logError(fmt, ##__VA_ARGS__)
-#define RIL_LOG_DEBUG(fmt, ...) logDebug(fmt, ##__VA_ARGS__)
-#define RIL_LOG_INFO(fmt, ...) logInfo(fmt, ##__VA_ARGS__)
-#else
-#define RIL_LOG_TRACE(fmt, ...)
-#define RIL_LOG_WARN(fmt, ...)
-#define RIL_LOG_ERROR(fmt, ...)
-#define RIL_LOG_DEBUG(fmt, ...)
-#define RIL_LOG_INFO(fmt, ...)
+#if RIL_TRANSPORT_UARTSTREAM
+#include "StreamBuffer.h"
+#include "UARTStream.h"
 #endif
 
 #define RIL_STR(S) S, sizeof(S) - 1
@@ -63,7 +49,6 @@ typedef int32_t (*Callback_ATResponse)(char* line, uint32_t len, void* userData)
  */
 typedef void (*RIL_URCIndicationCallback)(RIL_URCInfo* info);
 
-
 /**
  * @brief Power command callback type
  * @param powerCmd [in]Power command
@@ -83,20 +68,46 @@ typedef void (*RIL_InitialResultCallback)(RIL_ATSndError result);
 RIL_ATSndError RIL_deInitialize(void);
 
 /**
- * @brief This function initializes RIl-related functions.
+ * @brief Initialize RIL with a custom transport backend (platform-independent).
  *
- * @param uart
+ * @param transport [in] Pointer to initialized RIL_Transport (must remain valid for RIL lifetime)
+ * @param urcCb [in] Optional callback for URC notifications
+ * @param powerCommandCb [in] Optional callback for modem power control (pass NULL for always-on modems to skip power-restart cycling)
+ * @param initialResultCb [in] Optional callback for initialization result
  * @return RIL_ATSndError
  */
-RIL_ATSndError RIL_initialize(UART_HandleTypeDef* uart, RIL_URCIndicationCallback urcCb, RIL_PowerCommandCallback powerCommandCb, RIL_InitialResultCallback initialResultCb);
+RIL_ATSndError RIL_initializeWithTransport(const RIL_Transport* transport,
+                                           RIL_URCIndicationCallback urcCb,
+                                           RIL_PowerCommandCallback powerCommandCb,
+                                           RIL_InitialResultCallback initialResultCb);
+
+/**
+ * @brief Reset RIL runtime state (primarily for testing or re-initialization).
+ */
+void RIL_resetContext(void);
+
+#if RIL_TRANSPORT_UARTSTREAM
+/**
+ * @brief This function initializes RIL-related functions using STM32 UARTStream.
+ *
+ * @param uart [in] STM32 HAL UART handle
+ * @param urcCb [in] Optional callback for URC notifications
+ * @param powerCommandCb [in] Optional callback for modem power control (pass NULL for always-on modems to skip power-restart cycling)
+ * @param initialResultCb [in] Optional callback for initialization result
+ * @return RIL_ATSndError
+ */
+RIL_ATSndError RIL_initialize(UART_HandleTypeDef* uart, RIL_URCIndicationCallback urcCb,
+                              RIL_PowerCommandCallback powerCommandCb,
+                              RIL_InitialResultCallback initialResultCb);
+#endif
 
 /**
  * @brief Service routine for processing URC (Unsolicited Response Codes)
- * 
+ *
  * This function should be called continuously to detect and process URC messages
- * from the cellular module. It checks for incoming URC messages when RIL is in
- * READY state and forwards them to the registered URC callback.
- * 
+ * from the cellular module. It drains any URCs queued during AT command execution
+ * and checks for incoming URC messages when RIL is in READY state.
+ *
  * @note This function is thread-safe and uses mutex to prevent conflicts with
  *       concurrent AT command processing.
  * @note RIL_ServiceRoutine should be called with a short delay (e.g., 50ms)
@@ -104,6 +115,7 @@ RIL_ATSndError RIL_initialize(UART_HandleTypeDef* uart, RIL_URCIndicationCallbac
  */
 void RIL_ServiceRoutine(void);
 
+#if RIL_TRANSPORT_UARTSTREAM
 /**
  * @brief call in interrupt or RxCplt callback for Async Receive
  *
@@ -112,6 +124,7 @@ void RIL_ServiceRoutine(void);
 Stream_Result RIL_rxCpltHandle(void);
 
 Stream_Result RIL_errorHandle(void);
+#endif
 
 /**
  * @brief Get the current operation mode
@@ -134,12 +147,14 @@ void RIL_SetOperationNormal(void);
  */
 void RIL_SetOperationBinary(uint16_t expectedBytes);
 
+#if RIL_TRANSPORT_UARTSTREAM
 /**
- * @brief call in interrupt or TxCplt callback for Async Receive
+ * @brief call in interrupt or TxCplt callback for Async Transmit
  *
  * @return Stream_Result
  */
 Stream_Result RIL_txCpltHandle(void);
+#endif
 
 /**
  * @brief
@@ -147,18 +162,18 @@ Stream_Result RIL_txCpltHandle(void);
  *   being returned synchronously.The response of the AT command
  *   will be reported to the callback function,you can get the results
  *   you want in it.
- * 
+ *
  * @note This function is thread-safe and uses mutex to ensure exclusive access.
  *       Multiple threads can safely call this function concurrently, and they will
  *       be serialized to prevent interference with each other.
- * 
+ *
  * @param atCmd [in]AT command string.
  * @param atCmdLen [in]The length of AT command string.
  * @param atRsp_callBack [in]Callback function for handle the response of the AT command.
  * @param userData [out]Used to transfer the customer's parameter.
  * @param waitForPrompt [in]If true, RIL will wait for the prompt character '>' before returning.
  * @param timeOut [in]Timeout for the AT command, unit in ms.
- *                    *If set it to 0, RIL uses the default timeout time (3min).
+ *                    *If set it to 0, RIL uses the default timeout time (5s).
  * @return A member of RIL_ATSndError enum
  */
 RIL_ATSndError _RIL_SendATCmd(const char* atCmd, uint32_t atCmdLen,
@@ -170,7 +185,7 @@ RIL_ATSndError _RIL_SendATCmd(const char* atCmd, uint32_t atCmdLen,
  *        being returned synchronously.
  *
  * @note This function is thread-safe and uses mutex to ensure exclusive access.
- * 
+ *
  * @param data [in]Pointer to the binary data to be sent.
  * @param dataLen [in]Length of the binary data to be sent.
  * @param atRsp_callBack [in]Callback function for handle the response of the AT command.

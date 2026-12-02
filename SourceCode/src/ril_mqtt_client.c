@@ -1,14 +1,17 @@
 #include "ril_mqtt_client.h"
-#include "log.h"
 #include "ril.h"
 #include "ril_socket.h"
+#include <stdio.h>
 #include <string.h>
 
 // Generic AT response handler for QMTCFG commands
 static int32_t ATHandler_QMTCFG(char* line, uint32_t len, void* userData) {
     // QMTCFG commands typically return OK on success
-    if (strncmp(line, "OK", 2) == 0) {
+    if (len == 2u && strncmp(line, "OK", 2) == 0) {
         return RIL_ATRSP_SUCCESS;
+    }
+    if (strstr(line, "ERROR") != NULL) {
+        return RIL_ATRSP_FAILED;
     }
 
     return RIL_ATRSP_CONTINUE;
@@ -214,6 +217,9 @@ static int32_t ATHandler_QMTOPEN(char* line, uint32_t len, void* userData) {
         sscanf(line, "+QMTOPEN: %d,%d", &openRes->cid, &openRes->res);
         return RIL_ATRSP_SUCCESS;
     }
+    if (strstr(line, "ERROR") != NULL) {
+        return RIL_ATRSP_FAILED;
+    }
     return RIL_ATRSP_CONTINUE;
 }
 
@@ -226,19 +232,26 @@ static int32_t ATHandler_QMTCONN(char* line, uint32_t len, void* userData) {
         *pres = ((result == 0 && ret_code == 0) ? 0 : -1);
         return RIL_ATRSP_SUCCESS;
     }
+    if (strstr(line, "ERROR") != NULL) {
+        return RIL_ATRSP_FAILED;
+    }
     return RIL_ATRSP_CONTINUE;
 }
 
 RIL_MQTT_Err RIL_MQTT_InitClient(RIL_MQTTClient* client, const char* clientId, const char* username,
                                  const char* password, uint16_t keepAlive, bool cleanSession) {
-    if (client == NULL || clientId == NULL || username == NULL || password == NULL) {
+    if (client == NULL || clientId == NULL) {
         return RIL_MQTT_ERR_PARAM;
     }
 
     memset(client, 0, sizeof(*client));
     strncpy(client->clientId, clientId, MQTT_MAX_CLIENTID_LEN - 1);
-    strncpy(client->username, username, MQTT_MAX_CLIENTID_LEN - 1);
-    strncpy(client->password, password, MQTT_MAX_CLIENTID_LEN - 1);
+    if (username != NULL) {
+        strncpy(client->username, username, MQTT_MAX_CLIENTID_LEN - 1);
+    }
+    if (password != NULL) {
+        strncpy(client->password, password, MQTT_MAX_CLIENTID_LEN - 1);
+    }
     client->keepAlive = keepAlive;
     client->cleanSession = cleanSession;
 
@@ -249,7 +262,7 @@ RIL_MQTT_Err RIL_MQTT_Open(RIL_MQTTClient* client, const char* host, uint16_t po
     if (client == NULL || host == NULL) {
         return RIL_MQTT_ERR_PARAM;
     }
-    if (port < 1 || port > 65535) {
+    if (port == 0) {
         return RIL_MQTT_ERR_PARAM;
     }
 
@@ -282,8 +295,13 @@ RIL_MQTT_Err RIL_MQTT_Connect(RIL_MQTTClient* client) {
 
     char cmd[128];
     int connRes = -1;
-    snprintf(cmd, sizeof(cmd), "AT+QMTCONN=%u,\"%s\",\"%s\",\"%s\"", client->clientIdx,
-             client->clientId, client->username, client->password);
+    if (client->username[0] != '\0') {
+        snprintf(cmd, sizeof(cmd), "AT+QMTCONN=%u,\"%s\",\"%s\",\"%s\"", client->clientIdx,
+                 client->clientId, client->username, client->password);
+    } else {
+        snprintf(cmd, sizeof(cmd), "AT+QMTCONN=%u,\"%s\"", client->clientIdx,
+                 client->clientId);
+    }
     if (RIL_SendATCmd(cmd, strlen(cmd), ATHandler_QMTCONN, &connRes, 30000) != RIL_AT_SUCCESS) {
         return RIL_MQTT_ERR_CONN_AT;
     }
@@ -305,6 +323,9 @@ static int32_t ATHandler_QMTSUB(char* line, uint32_t len, void* userData) {
         sscanf(line, "+QMTSUB: %d,%d,%d", &cid, &msgid, &res);
         *pres = (res == 0 ? 0 : -1);
         return RIL_ATRSP_SUCCESS;
+    }
+    if (strstr(line, "ERROR") != NULL) {
+        return RIL_ATRSP_FAILED;
     }
     return RIL_ATRSP_CONTINUE;
 }
@@ -333,7 +354,7 @@ RIL_MQTT_Err RIL_MQTT_SubscribeMultiple(RIL_MQTTClient* client, uint16_t msgId,
         return RIL_MQTT_ERR_PARAM;
     }
 
-    char cmd[512];
+    char cmd[256];
     int offset = snprintf(cmd, sizeof(cmd), "AT+QMTSUB=%u,%u", client->clientIdx, msgId);
     for (size_t i = 0; i < topicCount; ++i) {
         int n = snprintf(cmd + offset, sizeof(cmd) - offset, ",\"%s\",%u", topics[i], qos);
@@ -357,6 +378,9 @@ static int32_t ATHandler_QMTPUBEX(char* line, uint32_t len, void* userData) {
         sscanf(line, "+QMTPUBEX: %d,%d,%d", &cid, &msgid, &res);
         *pres = (res == 0 ? 0 : -1);
         return RIL_ATRSP_SUCCESS;
+    }
+    if (strstr(line, "ERROR") != NULL) {
+        return RIL_ATRSP_FAILED;
     }
     return RIL_ATRSP_CONTINUE;
 }

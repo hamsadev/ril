@@ -3,49 +3,67 @@
 #include <stdio.h>
 #include <string.h>
 
-#define RIL_DEFAULT_TIMEOUT 300
+#define RIL_DEFAULT_TIMEOUT 2000
 
 // Response handler for AT+CCLK (Get Date and Time)
 static int32_t ATResponse_CCLK_Handler(char* line, uint32_t len, void* userdata) {
+    (void) len;
     if (strncmp(line, "+CCLK:", 6) == 0) {
         RIL_DateTime* dateTime = (RIL_DateTime*) userdata;
-        // EC200U format: +CCLK: <YYYY/MM/DD,hh:mm:ss±zz>
-        sscanf(line,
-               "+CCLK: \"%" SCNu8 "/%" SCNu8 "/%" SCNu8 ",%" SCNu8 ":%" SCNu8 ":%" SCNu8 "%" SCNd8
-               "\"",
-               &dateTime->year, &dateTime->month, &dateTime->day, &dateTime->hour,
-               &dateTime->minute, &dateTime->second, &dateTime->localTimezone);
+        unsigned int y = 0, m = 0, d = 0, hh = 0, mm = 0, ss = 0;
+        int tz = 0;
+        // EC200U format: +CCLK: <YY/MM/DD,hh:mm:ss±zz>
+        if (sscanf(line, "+CCLK: \"%u/%u/%u,%u:%u:%u%d\"",
+                   &y, &m, &d, &hh, &mm, &ss, &tz) == 7) {
+            dateTime->year = (uint8_t) y;
+            dateTime->month = (uint8_t) m;
+            dateTime->day = (uint8_t) d;
+            dateTime->hour = (uint8_t) hh;
+            dateTime->minute = (uint8_t) mm;
+            dateTime->second = (uint8_t) ss;
+            dateTime->localTimezone = (int8_t) tz;
+        }
         return RIL_ATRSP_CONTINUE;
     } else if (strncmp(line, "OK", 2) == 0) {
         return RIL_ATRSP_SUCCESS;
     }
-    return RIL_ATRSP_FAILED;
+    return RIL_ATRSP_CONTINUE;
 }
 
 // Response handler for AT+CTZU (Time Zone Update)
 static int32_t ATResponse_CTZU_Handler(char* line, uint32_t len, void* userdata) {
+    (void) len;
     if (strncmp(line, "+CTZU:", 6) == 0) {
         uint8_t* enable = (uint8_t*) userdata;
+        unsigned int val = 0;
         // Format: +CTZU: <n>
-        sscanf(line, "+CTZU: %" SCNu8, enable);
+        if (sscanf(line, "+CTZU: %u", &val) == 1) {
+            *enable = (uint8_t) val;
+        }
         return RIL_ATRSP_CONTINUE;
     } else if (strncmp(line, "OK", 2) == 0) {
         return RIL_ATRSP_SUCCESS;
     }
-    return RIL_ATRSP_FAILED;
+    return RIL_ATRSP_CONTINUE;
 }
 
 // Response handler for AT+CTZR (Time Zone Report)
 static int32_t ATResponse_CTZR_Handler(char* line, uint32_t len, void* userdata) {
+    (void) len;
     if (strncmp(line, "+CTZR:", 6) == 0) {
         RIL_TimeZone* timeZone = (RIL_TimeZone*) userdata;
+        int tz = 0;
+        unsigned int dst = 0;
         // Format: +CTZR: <timezone>,<dst>
-        sscanf(line, "+CTZR: %" SCNu8 ",%" SCNu8, &timeZone->timezone, &timeZone->dst);
+        if (sscanf(line, "+CTZR: %d,%u", &tz, &dst) == 2) {
+            timeZone->timezone = (int8_t) tz;
+            timeZone->dst = (uint8_t) dst;
+        }
         return RIL_ATRSP_CONTINUE;
     } else if (strncmp(line, "OK", 2) == 0) {
         return RIL_ATRSP_SUCCESS;
     }
-    return RIL_ATRSP_FAILED;
+    return RIL_ATRSP_CONTINUE;
 }
 
 // Generic OK/ERROR response handler

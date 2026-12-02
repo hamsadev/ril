@@ -92,9 +92,11 @@ typedef struct {
  * @param uStoType Storage type identifier
  * @param uRILIdx RIL-specific index
  * @param uRILMaxIdx Maximum RIL index
- * @return Platform-specific core index
+ * @param puCoreIdx Output pointer for platform-specific core index
+ * @return true on success, false on failure
  */
-static uint32_t ADP_SMS_ConvIdxToCoreIdx(uint8_t uStoType, uint32_t uRILIdx, uint32_t uRILMaxIdx);
+static bool ADP_SMS_ConvIdxToCoreIdx(uint8_t uStoType, uint32_t uRILIdx, uint32_t uRILMaxIdx,
+                                     uint32_t* puCoreIdx);
 
 /**
  * @brief Internal utility functions
@@ -147,7 +149,7 @@ static int32_t CmdSendPDUMsg(char* pPDUStr, uint32_t uPDUStrLen, uint32_t* pMsgR
  * @note May need modification for different platforms
  */
 #define ADP_IS_SUPPORT_STORAGE_TYPE(StorageType)                                                   \
-    (((RIL_SMS_STORAGE_TYPE_SM == (StorageType))) ? true : false)
+    (((RIL_SMS_STORAGE_TYPE_SM == (StorageType)) || (RIL_SMS_STORAGE_TYPE_ME == (StorageType)) || (RIL_SMS_STORAGE_TYPE_MT == (StorageType))) ? true : false)
 
 /* ══════════════════════════════════════════════════════════════════════ */
 /*                          Internal Helper Macros                       */
@@ -226,7 +228,7 @@ static int32_t CmdSendPDUMsg(char* pPDUStr, uint32_t uPDUStrLen, uint32_t* pMsgR
  */
 #define SMS_HDLR_CHECK_ERROR(pLine, uLen, DbgFunName)                                              \
     do {                                                                                           \
-        if (NULL != strncmp(pLine, "OK", uLen)) {                                                  \
+        if ((uLen) == 2u && 0 == strncmp((pLine), "OK", 2)) {                                      \
             RIL_LOG_TRACE("Enter " DbgFunName ",SUCCESS. Find string: \"OK\"\r\n");                \
             return RIL_ATRSP_SUCCESS;                                                              \
         }                                                                                          \
@@ -257,34 +259,38 @@ static int32_t CmdSendPDUMsg(char* pPDUStr, uint32_t uPDUStrLen, uint32_t* pMsgR
  * @param uStoType SMS storage type (Enum_RIL_SMS_StorageType)
  * @param uRILIdx The RIL SMS index to convert
  * @param uRILMaxIdx Maximum valid RIL SMS index
- * @return Core SMS index on success, 0 on failure
+ * @param puCoreIdx Output pointer for core SMS index
+ * @return true on success, false on failure
  * @details Converts RIL layer SMS indices to platform-specific indices.
- *          For this implementation, indices are passed through unchanged.
+ *          Supports 0-based (EC200U +CMTI index 0..total-1) and 1-based indices.
  * @note May require modification for different platform implementations
  */
-static uint32_t ADP_SMS_ConvIdxToCoreIdx(uint8_t uStoType, uint32_t uRILIdx, uint32_t uRILMaxIdx) {
-    uint32_t uCoreIdx = 0;
+static bool ADP_SMS_ConvIdxToCoreIdx(uint8_t uStoType, uint32_t uRILIdx, uint32_t uRILMaxIdx,
+                                     uint32_t* puCoreIdx) {
+    if (NULL == puCoreIdx) {
+        return false;
+    }
 
     if (false == ADP_IS_SUPPORT_STORAGE_TYPE(uStoType)) {
         RIL_LOG_TRACE(
             "Enter ADP_SMS_ConvIdxToCoreIdx,FAIL! ADP_IS_SUPPORT_STORAGE_TYPE FAIL! uStoType:%u",
             uStoType);
-        return 0;
+        return false;
     }
 
-    if ((uRILIdx < 1) || (uRILIdx > uRILMaxIdx)) {
+    if (uRILIdx > uRILMaxIdx) {
         RIL_LOG_TRACE("Enter ADP_SMS_ConvIdxToCoreIdx,FAIL! uRILIdx:%u,uRILMaxIdx:%u\r\n", uRILIdx,
                       uRILMaxIdx);
-        return 0;
+        return false;
     }
 
-    uCoreIdx = uRILIdx;
+    *puCoreIdx = uRILIdx;
 
     RIL_LOG_TRACE(
         "Enter ADP_SMS_ConvIdxToCoreIdx,SUCCESS. uRILIdx:%u,uRILMaxIdx:%u,uCoreIdx:%u\r\n", uRILIdx,
-        uRILMaxIdx, uCoreIdx);
+        uRILMaxIdx, *puCoreIdx);
 
-    return uCoreIdx;
+    return true;
 }
 
 /* ══════════════════════════════════════════════════════════════════════ */
@@ -856,11 +862,25 @@ static char* HdlrReadPDUMsg(char* pLine, uint32_t uLen, ST_RIL_SMS_PDUInfo* pPDU
 
     // Read SMS PDU content
     if (true == s_bSMSReadContentFlag) {
+        if ((strncmp(pLine, "OK", 2) == 0 && (uLen == 2u || pLine[2] == '\r' || pLine[2] == '\n')) ||
+            (strstr(pLine, "ERROR") != NULL)) {
+            s_bSMSReadContentFlag = false;
+            return NULL;
+        }
+
+        uint32_t rawLen = uLen;
+        while (rawLen > 0u && (pLine[rawLen - 1u] == '\r' || pLine[rawLen - 1u] == '\n')) {
+            rawLen--;
+        }
+        if (rawLen == 0u) {
+            return NULL;
+        }
+
         // Initialize
         memset((pPDU->data), 0x00, sizeof(pPDU->data));
 
-        uDataLen = (((uLen - 2) < (LIB_SMS_PDU_BUF_MAX_LEN * 2)) ? (uLen - 2)
-                                                                 : (LIB_SMS_PDU_BUF_MAX_LEN * 2));
+        uDataLen = ((rawLen < (LIB_SMS_PDU_BUF_MAX_LEN * 2)) ? rawLen
+                                                             : (LIB_SMS_PDU_BUF_MAX_LEN * 2));
         memcpy((pPDU->data), pLine, uDataLen);
 
         (pPDU->length) = uDataLen; // Get the count of characters in PDU string.
@@ -911,20 +931,10 @@ static char* HdlrReadPDUMsg(char* pLine, uint32_t uLen, ST_RIL_SMS_PDUInfo* pPDU
 static char* HdlrSendPDUMsg(char* pLine, uint32_t uLen, ST_RIL_SMS_SendPDUInfo* pInfo) {
     char* pHead = NULL;
     char* pTail = NULL;
-    uint8_t uCtrlZ = 0x1A;
 
     if ((NULL == pLine) || (0 == uLen) || (NULL == pInfo)) {
         RIL_LOG_TRACE("Enter HdlrSendPDUMsg FAIL! Parameter is NULL.");
         return NULL;
-    }
-
-    pHead = strstr(pLine, STR_CMGS_HINT);
-    if (NULL != pHead) {
-        // TODO:!!!
-        // RIL_WriteDataToCore((uint8_t*)(pInfo->pduString), (pInfo->pduLen));
-        // RIL_WriteDataToCore(&uCtrlZ, 1);
-
-        return pLine;
     }
 
     pHead = strstr(pLine, CMGS_KEY_STR);
@@ -933,14 +943,16 @@ static char* HdlrSendPDUMsg(char* pLine, uint32_t uLen, ST_RIL_SMS_SendPDUInfo* 
         return NULL;
     }
 
-    pHead += strlen(CMGR_KEY_STR);
+    pHead += strlen(CMGS_KEY_STR);
+    while (*pHead == ' ') {
+        pHead++;
+    }
     pTail = strstr(pHead, STR_CR_LF);
     if (NULL == pTail) {
-        RIL_LOG_TRACE("Enter HdlrSendPDUMsg FAIL! NOT find \"" CMGS_KEY_STR "\"");
-        return NULL;
+        pTail = pLine + uLen;
     }
 
-    CONV_STRING_TO_INTEGER(pHead, (pTail - pHead), (pInfo->mr));
+    CONV_STRING_TO_INTEGER(pHead, (uint32_t) (pTail - pHead), (pInfo->mr));
 
     RIL_LOG_TRACE("Enter HdlrSendPDUMsg SUCCESS. mr:%u", (pInfo->mr));
 
@@ -1173,13 +1185,12 @@ static int32_t CmdReadPDUMsg(uint32_t uIndex, ST_RIL_SMS_PDUInfo* pPDU) {
         return iResult;
     }
 
-    if ((uIndex < 1) || (uIndex > uStoTot)) {
-        RIL_LOG_TRACE("Enter CmdReadPDUMsg,FAIL! uIndex is INVALID. uIndex:%d", uIndex);
+    if (uIndex > uStoTot) {
+        RIL_LOG_TRACE("Enter CmdReadPDUMsg,FAIL! uIndex is INVALID. uIndex:%u", uIndex);
         return RIL_AT_INVALID_PARAM;
     }
 
-    uCoreIdx = ADP_SMS_ConvIdxToCoreIdx(uStoType, uIndex, uStoTot);
-    if (0 == uCoreIdx) {
+    if (false == ADP_SMS_ConvIdxToCoreIdx(uStoType, uIndex, uStoTot, &uCoreIdx)) {
         RIL_LOG_TRACE("Enter CmdReadPDUMsg,FAIL! ADP_SMS_ConvIdxToCoreIdx FAIL! "
                       "uStoType:%u,index:%u,uStoTot:%u",
                       uStoType, uIndex, uStoTot);
@@ -1253,21 +1264,43 @@ static int32_t CmdSendPDUMsg(char* pPDUStr, uint32_t uPDUStrLen, uint32_t* pMsgR
         return RIL_AT_INVALID_PARAM;
     }
 
-    CONV_STRING_TO_INTEGER(pPDUStr, 2, uSCALen);
-    uTPDULen = ((uPDUStrLen / 2) - (uSCALen + 1));
+    uint8_t scaOct = 0;
+    uint16_t scaOctLen = 1;
+    if (false == LIB_SMS_ConvHexStrToHexOct(pPDUStr, 2, &scaOct, &scaOctLen)) {
+        return RIL_AT_INVALID_PARAM;
+    }
+    uSCALen = scaOct;
+    if ((uPDUStrLen / 2u) <= (uSCALen + 1u)) {
+        return RIL_AT_INVALID_PARAM;
+    }
+    uTPDULen = ((uPDUStrLen / 2u) - (uSCALen + 1u));
 
     // Set to PDU mode
-    SMS_SET_PDU_MODE(iResult, "RIL_SMS_ReadSMS_PDU");
+    SMS_SET_PDU_MODE(iResult, "CmdSendPDUMsg");
 
     (sInfo.pduString) = pPDUStr;
     (sInfo.pduLen) = uPDUStrLen;
     (sUserData.uHdlrType) = HDLR_TYPE_CMGS_PDU_CMD;
     (sUserData.pUserData) = &sInfo;
 
-    iLen = snprintf(aCmd, sizeof(aCmd), "AT+CMGS=%d", uTPDULen);
-    iResult = RIL_SendATCmd(aCmd, iLen, SMS_CMD_GeneralHandler, &sUserData, 0);
-    if (iResult != RIL_ATRSP_SUCCESS) {
-        RIL_LOG_TRACE("Enter CmdSendPDUMsg,FAIL! CMD: %s execute FAIL!", aCmd);
+    iLen = snprintf(aCmd, sizeof(aCmd), "AT+CMGS=%u", (unsigned) uTPDULen);
+    iResult = RIL_SendATCmdWithPrompt(aCmd, (uint32_t) iLen, NULL, NULL, 10000);
+    if (iResult != RIL_AT_SUCCESS) {
+        RIL_LOG_TRACE("Enter CmdSendPDUMsg,FAIL! Prompt for CMD: %s FAIL!", aCmd);
+        return iResult;
+    }
+
+    static uint8_t s_pduPayload[LIB_SMS_PDU_BUF_MAX_LEN * 2 + 2];
+    if (uPDUStrLen >= sizeof(s_pduPayload)) {
+        return RIL_AT_INVALID_PARAM;
+    }
+    memcpy(s_pduPayload, pPDUStr, uPDUStrLen);
+    s_pduPayload[uPDUStrLen] = 0x1A; // Ctrl-Z terminator
+
+    iResult = RIL_SendBinaryData(s_pduPayload, uPDUStrLen + 1u, SMS_CMD_GeneralHandler,
+                                 &sUserData, 30000);
+    if (iResult != RIL_AT_SUCCESS) {
+        RIL_LOG_TRACE("Enter CmdSendPDUMsg,FAIL! PDU data send FAIL!");
         return iResult;
     }
 
@@ -1408,21 +1441,11 @@ int32_t RIL_SMS_ReadSMS_Text(uint32_t uIndex, LIB_SMS_CharSetEnum eCharset,
         return RIL_AT_INVALID_PARAM;
     }
 
-    pPDUInfo = (ST_RIL_SMS_PDUInfo*) malloc(sizeof(ST_RIL_SMS_PDUInfo));
-    if (NULL == pPDUInfo) {
-        RIL_LOG_TRACE("Enter RIL_SMS_ReadSMS_Text,FAIL! malloc FAIL! size:%u",
-                      sizeof(ST_RIL_SMS_PDUInfo));
-        return RIL_AT_FAILED;
-    }
+    static ST_RIL_SMS_PDUInfo s_readPduInfo;
+    static LIB_SMS_PDUParamStruct s_readSmsParam;
 
-    pSMSParam = (LIB_SMS_PDUParamStruct*) malloc(sizeof(LIB_SMS_PDUParamStruct));
-    if (NULL == pSMSParam) {
-        free(pPDUInfo);
-
-        RIL_LOG_TRACE("Enter RIL_SMS_ReadSMS_Text,FAIL! malloc FAIL! size:%u",
-                      sizeof(LIB_SMS_PDUParamStruct));
-        return RIL_AT_FAILED;
-    }
+    pPDUInfo = &s_readPduInfo;
+    pSMSParam = &s_readSmsParam;
 
     // Initialize
     memset(pPDUInfo, 0x00, sizeof(ST_RIL_SMS_PDUInfo));
@@ -1430,9 +1453,6 @@ int32_t RIL_SMS_ReadSMS_Text(uint32_t uIndex, LIB_SMS_CharSetEnum eCharset,
 
     iResult = CmdReadPDUMsg(uIndex, pPDUInfo);
     if (iResult != RIL_ATRSP_SUCCESS) {
-        free(pPDUInfo);
-        free(pSMSParam);
-
         RIL_LOG_TRACE("Enter RIL_SMS_ReadSMS_Text,FAIL! CmdReadPDUMsg FAIL!");
         return iResult;
     }
@@ -1441,18 +1461,12 @@ int32_t RIL_SMS_ReadSMS_Text(uint32_t uIndex, LIB_SMS_CharSetEnum eCharset,
     if (0 == (pPDUInfo->length)) {
         SMS_SET_INVALID_TEXT_INFO(pTextInfo);
 
-        free(pPDUInfo);
-        free(pSMSParam);
-
         RIL_LOG_TRACE("Enter RIL_SMS_ReadSMS_PDU,SUCCESS. NOTE: (pPDUInfo->length) is 0.");
         return RIL_ATRSP_SUCCESS;
     }
 
     // Check the <pPDUInfo>
     if (false == IS_VALID_PDU_INFO(pPDUInfo)) {
-        free(pPDUInfo);
-        free(pSMSParam);
-
         RIL_LOG_TRACE("Enter RIL_SMS_ReadSMS_Text,FAIL! IS_VALID_PDU_INFO FAIL!");
         return RIL_AT_FAILED;
     }
@@ -1462,9 +1476,6 @@ int32_t RIL_SMS_ReadSMS_Text(uint32_t uIndex, LIB_SMS_CharSetEnum eCharset,
         RIL_LOG_TRACE("Enter RIL_SMS_ReadSMS_Text,FAIL! LIB_SMS_DecodePDUStr FAIL! PDU length:%u",
                       (pPDUInfo->length));
 
-        free(pPDUInfo);
-        free(pSMSParam);
-
         return RIL_AT_FAILED;
     }
 
@@ -1472,15 +1483,9 @@ int32_t RIL_SMS_ReadSMS_Text(uint32_t uIndex, LIB_SMS_CharSetEnum eCharset,
 
     bResult = ConvSMSParamToTextInfo(eCharset, pSMSParam, pTextInfo);
     if (false == bResult) {
-        free(pPDUInfo);
-        free(pSMSParam);
-
         RIL_LOG_TRACE("Enter RIL_SMS_ReadSMS_Text,FAIL! ConvSMSParamToTextInfo FAIL!");
         return RIL_AT_FAILED;
     }
-
-    free(pPDUInfo);
-    free(pSMSParam);
 
     RIL_LOG_TRACE("Enter RIL_SMS_ReadSMS_Text,SUCCESS. status:%u", (pTextInfo->status));
 
@@ -1558,25 +1563,19 @@ int32_t RIL_SMS_SendSMS_Text(char* pNumber, uint8_t uNumberLen, LIB_SMS_CharSetE
         return RIL_AT_INVALID_PARAM;
     }
 
-    pParam = (LIB_SMS_PDUParamStruct*) malloc(sizeof(LIB_SMS_PDUParamStruct));
-    if (NULL == pParam) {
-        RIL_LOG_TRACE("Enter RIL_SMS_SendSMS_Text,FAIL! malloc FAIL! size:%u",
-                      sizeof(LIB_SMS_PDUParamStruct));
-        return RIL_AT_FAILED;
-    }
+    static LIB_SMS_PDUParamStruct s_sendParam;
+    static LIB_SMS_PDUInfoStruct s_sendInfo;
+    static char s_sendPDUStr[LIB_SMS_PDU_BUF_MAX_LEN * 2 + 4];
+    uint16_t pduStrLen16 = 0;
 
-    pInfo = (LIB_SMS_PDUInfoStruct*) malloc(sizeof(LIB_SMS_PDUInfoStruct));
-    if (NULL == pInfo) {
-        free(pParam);
-
-        RIL_LOG_TRACE("Enter RIL_SMS_SendSMS_Text,FAIL! malloc FAIL! size:%u",
-                      sizeof(LIB_SMS_PDUInfoStruct));
-        return RIL_AT_FAILED;
-    }
+    pParam = &s_sendParam;
+    pInfo = &s_sendInfo;
+    pPDUStr = s_sendPDUStr;
 
     // Initialize
     memset(pParam, 0x00, sizeof(LIB_SMS_PDUParamStruct));
     memset(pInfo, 0x00, sizeof(LIB_SMS_PDUInfoStruct));
+    memset(pPDUStr, 0x00, sizeof(s_sendPDUStr));
     pSubmitParam = &((pParam->sParam).sSubmitParam);
 
     // Set <FO>
@@ -1585,9 +1584,6 @@ int32_t RIL_SMS_SendSMS_Text(char* pNumber, uint8_t uNumberLen, LIB_SMS_CharSetE
     // Set <DA>
     bResult = ConvStringToPhoneNumber(pNumber, uNumberLen, &(pSubmitParam->sDA));
     if (false == bResult) {
-        free(pParam);
-        free(pInfo);
-
         RIL_LOG_TRACE("Enter RIL_SMS_SendSMS_Text,FAIL! ConvStringToPhoneNumber FAIL!");
         return RIL_AT_FAILED;
     }
@@ -1606,50 +1602,28 @@ int32_t RIL_SMS_SendSMS_Text(char* pNumber, uint8_t uNumberLen, LIB_SMS_CharSetE
                                          &((pSubmitParam->sUserData).uLen));
 
     if (false == bResult) {
-        free(pParam);
-        free(pInfo);
-
         RIL_LOG_TRACE("Enter RIL_SMS_SendSMS_Text,FAIL! LIB_SMS_ConvCharSetToAlpha FAIL!");
         return RIL_AT_FAILED;
     }
 
     bResult = LIB_SMS_EncodeSubmitPDU(pParam, pInfo);
     if (false == bResult) {
-        free(pParam);
-        free(pInfo);
-
         RIL_LOG_TRACE("Enter RIL_SMS_SendSMS_Text,FAIL! LIB_SMS_EncodeSubmitPDU FAIL!");
         return RIL_AT_FAILED;
     }
 
-    free(pParam); // Not need <pParam>,free it directly
-    pParam = NULL;
-
-    pPDUStr = (char*) malloc((pInfo->uLen) * 2);
-    if (NULL == pPDUStr) {
-        free(pInfo);
-
-        RIL_LOG_TRACE("Enter RIL_SMS_SendSMS_Text,FAIL! malloc FAIL! size:%d", ((pInfo->uLen) * 2));
+    pduStrLen16 = (uint16_t) ((pInfo->uLen) * 2);
+    bResult = LIB_SMS_ConvHexOctToHexStr((pInfo->aPDUOct), (pInfo->uLen), pPDUStr, &pduStrLen16);
+    if (false == bResult) {
+        RIL_LOG_TRACE("Enter RIL_SMS_SendSMS_Text,FAIL! LIB_SMS_ConvHexOctToHexStr FAIL!");
         return RIL_AT_FAILED;
     }
-
-    uPDUStrLen = ((pInfo->uLen) * 2);
-    bResult = LIB_SMS_ConvHexOctToHexStr((pInfo->aPDUOct), (pInfo->uLen), pPDUStr,
-                                         (uint16_t*) &uPDUStrLen);
-    if (NULL == pPDUStr) {
-        free(pInfo);
-        free(pPDUStr);
-
-        RIL_LOG_TRACE("Enter RIL_SMS_SendSMS_Text,FAIL! malloc FAIL! size:%d", ((pInfo->uLen) * 2));
-        return RIL_AT_FAILED;
-    }
+    uPDUStrLen = pduStrLen16;
+    pPDUStr[uPDUStrLen] = '\0';
 
     // Now send SUBMIT-PDU message
     LIB_SMS_CHECK_SUBMIT_PDU_STR_FOR_SEND(pPDUStr, uPDUStrLen, bResult);
     if (false == bResult) {
-        free(pInfo);
-        free(pPDUStr);
-
         RIL_LOG_TRACE(
             "Enter RIL_SMS_SendSMS_PDU,FAIL! LIB_SMS_CHECK_SUBMIT_PDU_STR_FOR_SEND FAIL!");
         return RIL_AT_INVALID_PARAM;
@@ -1658,9 +1632,6 @@ int32_t RIL_SMS_SendSMS_Text(char* pNumber, uint8_t uNumberLen, LIB_SMS_CharSetE
     iResult = CmdSendPDUMsg(pPDUStr, uPDUStrLen, pMsgRef);
 
     RIL_LOG_TRACE("Enter RIL_SMS_SendSMS_PDU,SUCCESS. iResult:%d", iResult);
-
-    free(pInfo);
-    free(pPDUStr);
 
     return iResult;
 }
@@ -1725,25 +1696,19 @@ int32_t RIL_SMS_SendSMS_Text_Ext(char* pNumber, uint8_t uNumberLen, LIB_SMS_Char
         }
     }
 
-    pParam = (LIB_SMS_PDUParamStruct*) malloc(sizeof(LIB_SMS_PDUParamStruct));
-    if (NULL == pParam) {
-        RIL_LOG_TRACE("Enter RIL_SMS_SendSMS_Text_Ext,FAIL! malloc FAIL! size:%u",
-                      sizeof(LIB_SMS_PDUParamStruct));
-        return RIL_AT_FAILED;
-    }
+    static LIB_SMS_PDUParamStruct s_sendExtParam;
+    static LIB_SMS_PDUInfoStruct s_sendExtInfo;
+    static char s_sendExtPDUStr[LIB_SMS_PDU_BUF_MAX_LEN * 2 + 4];
+    uint16_t pduStrLen16 = 0;
 
-    pInfo = (LIB_SMS_PDUInfoStruct*) malloc(sizeof(LIB_SMS_PDUInfoStruct));
-    if (NULL == pInfo) {
-        free(pParam);
-
-        RIL_LOG_TRACE("Enter RIL_SMS_SendSMS_Text_Ext,FAIL! malloc FAIL! size:%u",
-                      sizeof(LIB_SMS_PDUInfoStruct));
-        return RIL_AT_FAILED;
-    }
+    pParam = &s_sendExtParam;
+    pInfo = &s_sendExtInfo;
+    pPDUStr = s_sendExtPDUStr;
 
     // Initialize
     memset(pParam, 0x00, sizeof(LIB_SMS_PDUParamStruct));
     memset(pInfo, 0x00, sizeof(LIB_SMS_PDUInfoStruct));
+    memset(pPDUStr, 0x00, sizeof(s_sendExtPDUStr));
     pSubmitParam = &((pParam->sParam).sSubmitParam);
 
     // Set <FO>
@@ -1759,9 +1724,6 @@ int32_t RIL_SMS_SendSMS_Text_Ext(char* pNumber, uint8_t uNumberLen, LIB_SMS_Char
     // Set <DA>
     bResult = ConvStringToPhoneNumber(pNumber, uNumberLen, &(pSubmitParam->sDA));
     if (false == bResult) {
-        free(pParam);
-        free(pInfo);
-
         RIL_LOG_TRACE("Enter RIL_SMS_SendSMS_Text,FAIL! ConvStringToPhoneNumber FAIL!");
         return RIL_AT_FAILED;
     }
@@ -1780,50 +1742,28 @@ int32_t RIL_SMS_SendSMS_Text_Ext(char* pNumber, uint8_t uNumberLen, LIB_SMS_Char
                                          &((pSubmitParam->sUserData).uLen));
 
     if (false == bResult) {
-        free(pParam);
-        free(pInfo);
-
         RIL_LOG_TRACE("Enter RIL_SMS_SendSMS_Text,FAIL! LIB_SMS_ConvCharSetToAlpha FAIL!");
         return RIL_AT_FAILED;
     }
 
     bResult = LIB_SMS_EncodeSubmitPDU(pParam, pInfo);
     if (false == bResult) {
-        free(pParam);
-        free(pInfo);
-
         RIL_LOG_TRACE("Enter RIL_SMS_SendSMS_Text,FAIL! LIB_SMS_EncodeSubmitPDU FAIL!");
         return RIL_AT_FAILED;
     }
 
-    free(pParam); // Not need <pParam>,free it directly
-    pParam = NULL;
-
-    pPDUStr = (char*) malloc((pInfo->uLen) * 2);
-    if (NULL == pPDUStr) {
-        free(pInfo);
-
-        RIL_LOG_TRACE("Enter RIL_SMS_SendSMS_Text,FAIL! malloc FAIL! size:%d", ((pInfo->uLen) * 2));
+    pduStrLen16 = (uint16_t) ((pInfo->uLen) * 2);
+    bResult = LIB_SMS_ConvHexOctToHexStr((pInfo->aPDUOct), (pInfo->uLen), pPDUStr, &pduStrLen16);
+    if (false == bResult) {
+        RIL_LOG_TRACE("Enter RIL_SMS_SendSMS_Text_Ext,FAIL! LIB_SMS_ConvHexOctToHexStr FAIL!");
         return RIL_AT_FAILED;
     }
-
-    uPDUStrLen = ((pInfo->uLen) * 2);
-    bResult = LIB_SMS_ConvHexOctToHexStr((pInfo->aPDUOct), (pInfo->uLen), pPDUStr,
-                                         (uint16_t*) &uPDUStrLen);
-    if (NULL == pPDUStr) {
-        free(pInfo);
-        free(pPDUStr);
-
-        RIL_LOG_TRACE("Enter RIL_SMS_SendSMS_Text,FAIL! malloc FAIL! size:%d", ((pInfo->uLen) * 2));
-        return RIL_AT_FAILED;
-    }
+    uPDUStrLen = pduStrLen16;
+    pPDUStr[uPDUStrLen] = '\0';
 
     // Now send SUBMIT-PDU message
     LIB_SMS_CHECK_SUBMIT_PDU_STR_FOR_SEND(pPDUStr, uPDUStrLen, bResult);
     if (false == bResult) {
-        free(pInfo);
-        free(pPDUStr);
-
         RIL_LOG_TRACE(
             "Enter RIL_SMS_SendSMS_PDU,FAIL! LIB_SMS_CHECK_SUBMIT_PDU_STR_FOR_SEND FAIL!");
         return RIL_AT_INVALID_PARAM;
@@ -1832,9 +1772,6 @@ int32_t RIL_SMS_SendSMS_Text_Ext(char* pNumber, uint8_t uNumberLen, LIB_SMS_Char
     iResult = CmdSendPDUMsg(pPDUStr, uPDUStrLen, pMsgRef);
 
     RIL_LOG_TRACE("Enter RIL_SMS_SendSMS_PDU,SUCCESS. iResult:%d", iResult);
-
-    free(pInfo);
-    free(pPDUStr);
 
     return iResult;
 }
@@ -1878,7 +1815,7 @@ int32_t RIL_SMS_DeleteSMS(uint32_t uIndex, Enum_RIL_SMS_DeleteFlag eDelFlag) {
     }
 
     // Check parameter <uIndex>
-    if ((RIL_SMS_DEL_INDEXED_MSG == eDelFlag) && ((uIndex < 1) || (uIndex > uStoTot))) {
+    if ((RIL_SMS_DEL_INDEXED_MSG == eDelFlag) && (uIndex > uStoTot)) {
         RIL_LOG_TRACE(
             "Enter RIL_SMS_DeleteSMS,FAIL! uIndex is INVALID. eDelFlag:%d,uIndex:%u,uCurrStoTot:%u",
             eDelFlag, uIndex, uStoTot);
@@ -1887,8 +1824,7 @@ int32_t RIL_SMS_DeleteSMS(uint32_t uIndex, Enum_RIL_SMS_DeleteFlag eDelFlag) {
 
     // Covert RIL SMS index to core SMS index
     if (RIL_SMS_DEL_INDEXED_MSG == eDelFlag) {
-        uCoreIdx = ADP_SMS_ConvIdxToCoreIdx(uStoType, uIndex, uStoTot);
-        if (0 == uCoreIdx) {
+        if (false == ADP_SMS_ConvIdxToCoreIdx(uStoType, uIndex, uStoTot, &uCoreIdx)) {
             RIL_LOG_TRACE("Enter RIL_SMS_DeleteSMS,FAIL! ADP_SMS_ConvIdxToCoreIdx FAIL! "
                           "uCurrStoType:%u,uIndex:%u,uCurrStoTot:%u",
                           uStoType, uIndex, uStoTot);
@@ -1902,7 +1838,7 @@ int32_t RIL_SMS_DeleteSMS(uint32_t uIndex, Enum_RIL_SMS_DeleteFlag eDelFlag) {
     SMS_SET_PDU_MODE(iResult, "RIL_SMS_DeleteSMS");
 
     // Delete SMS use AT+CMGD=<index>,<delflag>
-    iLen = snprintf(aCmd, sizeof(aCmd), "AT+CMGD=%d,%d", uIndex, eDelFlag);
+    iLen = snprintf(aCmd, sizeof(aCmd), "AT+CMGD=%u,%d", uCoreIdx, eDelFlag);
     iResult = RIL_SendATCmd(aCmd, iLen, NULL, NULL, 0);
 
     RIL_LOG_TRACE(

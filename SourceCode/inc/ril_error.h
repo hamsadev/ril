@@ -12,7 +12,7 @@
 #ifndef _RIL_ERROR_H_
 #define _RIL_ERROR_H_
 
-#include "StreamBuffer.h"
+/* Platform-independent error definitions */
 
 /**
  * Define the return value of RIL_SendATCmd.

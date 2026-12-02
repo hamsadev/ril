@@ -264,51 +264,27 @@ typedef struct {
 
 #define LIB_SMS_CHECK_PDU_STR(PDUStr, PDUStrLen, Result)                                           \
     do {                                                                                           \
-        LIB_SMS_PDUParamStruct* pTmpZA = NULL;                                                     \
-                                                                                                   \
-        pTmpZA = (LIB_SMS_PDUParamStruct*) malloc(sizeof(LIB_SMS_PDUParamStruct));                 \
-        if (NULL == pTmpZA) {                                                                      \
-            (Result) = false;                                                                      \
-            break;                                                                                 \
-        }                                                                                          \
-                                                                                                   \
-        (Result) = LIB_SMS_DecodePDUStr((PDUStr), (PDUStrLen), pTmpZA);                            \
-        free(pTmpZA);                                                                              \
-        (Result) = true;                                                                           \
+        static LIB_SMS_PDUParamStruct s_checkPduParam;                                             \
+        (Result) = LIB_SMS_DecodePDUStr((PDUStr), (PDUStrLen), &s_checkPduParam);                  \
     } while (0)
 
 #define LIB_SMS_CHECK_SUBMIT_PDU_STR_FOR_SEND(PDUStr, PDUStrLen, Result)                           \
     do {                                                                                           \
-        LIB_SMS_PDUParamStruct* pTmpZA = NULL;                                                     \
+        static LIB_SMS_PDUParamStruct s_checkSubmitParam;                                          \
         LIB_SMS_SubmitPDUParamStruct* pSubmitParamZA = NULL;                                       \
-                                                                                                   \
-        pTmpZA = (LIB_SMS_PDUParamStruct*) malloc(sizeof(LIB_SMS_PDUParamStruct));                 \
-        if (NULL == pTmpZA) {                                                                      \
-            (Result) = false;                                                                      \
-            break;                                                                                 \
-        }                                                                                          \
-                                                                                                   \
-        (Result) = LIB_SMS_DecodePDUStr((PDUStr), (PDUStrLen), pTmpZA);                            \
+        (Result) = LIB_SMS_DecodePDUStr((PDUStr), (PDUStrLen), &s_checkSubmitParam);               \
         if (false == (Result)) {                                                                   \
-            free(pTmpZA);                                                                          \
             break;                                                                                 \
         }                                                                                          \
-                                                                                                   \
-        if (LIB_SMS_PDU_TYPE_SUBMIT != LIB_SMS_GET_MSG_TYPE_IN_PDU_FO(pTmpZA->uFO)) {              \
-            free(pTmpZA);                                                                          \
+        if (LIB_SMS_PDU_TYPE_SUBMIT != LIB_SMS_GET_MSG_TYPE_IN_PDU_FO(s_checkSubmitParam.uFO)) {   \
             (Result) = false;                                                                      \
             break;                                                                                 \
         }                                                                                          \
-                                                                                                   \
-        pSubmitParamZA = &((pTmpZA->sParam).sSubmitParam);                                         \
-                                                                                                   \
+        pSubmitParamZA = &((s_checkSubmitParam.sParam).sSubmitParam);                              \
         if (0 == ((pSubmitParamZA->sDA).uLen)) {                                                   \
-            free(pTmpZA);                                                                          \
             (Result) = false;                                                                      \
             break;                                                                                 \
         }                                                                                          \
-                                                                                                   \
-        free(pTmpZA);                                                                              \
         (Result) = true;                                                                           \
     } while (0)
 

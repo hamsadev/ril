@@ -1,6 +1,7 @@
 #ifndef _RIL_URC_H_
 #define _RIL_URC_H_
 
+#include "ril_config_defaults.h"
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -50,7 +51,7 @@
     X(URC_USIM_0, "+USIM: 0", NULL, 0) /* SIM card inserted */                                     \
     X(URC_USIM_1, "+USIM: 1", NULL, 0) /* USIM card inserted */                                    \
     /* ===== QINDCFG-based URCs ===== */                                                           \
-    X(URC_QIND_CSQ, "+QIND: \"csq\"", "AT+QINDCFG=\"csq\",0,0", 0) /* Signal strength changed */   \
+    X(URC_QIND_CSQ, "+QIND: \"csq\"", "AT+QINDCFG=\"csq\",0,0", RIL_URC_QIND_CSQ_DEFAULT) /* Signal strength changed */   \
     X(URC_QIND_SMSFULL, "+QIND: \"smsfull\"", "AT+QINDCFG=\"smsfull\",1,0",                        \
       1)                                                           /* SMS memory full */           \
     X(URC_QIND_ACT, "+QIND: \"act\"", "AT+QINDCFG=\"act\",1,0", 0) /* RAT change (e.g. LTE) */     \
@@ -69,27 +70,6 @@ typedef enum {
 #undef X
         URC_MAX
 } RIL_URCType;
-
-// Generate an array of URC strings
-static const char* URC_STRINGS[] = {
-#define X(name, str, cmd, flag) str,
-    URC_LIST
-#undef X
-};
-
-// Generate an array of AT commands for URC activation
-static const char* URC_AT_COMMANDS[] = {
-#define X(name, str, cmd, flag) cmd,
-    URC_LIST
-#undef X
-};
-
-// Generate an array of flags indicating whether activation is needed
-static const uint8_t URC_ENABLE_FLAGS[] = {
-#define X(name, str, cmd, flag) flag,
-    URC_LIST
-#undef X
-};
 
 /**
  * @brief Simple parameter value type replacing the Param library dependency

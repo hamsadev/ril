@@ -1,232 +1,146 @@
-# RIL (Radio Interface Layer) Library
+# RIL (Radio Interface Layer)
 
-<div align="center">
+A C99/C11 AT-command and cellular protocol library for STM32 microcontrollers and Quectel (`EC200U`, `EG915U`, `EC200A`, `EC600U`) or MeiG Smart (`SLM320`) modems. Hardware I/O and timing are isolated behind [`RIL_Transport`](SourceCode/inc/ril_transport.h), so the library can also be ported to other MCUs or compiled on a PC.
 
-*A high-level, hardware-agnostic AT command library for Quectel cellular modems on STM32. Designed around the EC200U and compatible with any AT-command modem.*
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-![C](https://img.shields.io/badge/C-99-555555.svg)
-![STM32](https://img.shields.io/badge/STM32-F407-03234B.svg)
-![Quectel](https://img.shields.io/badge/Quectel-EC200U-00A651.svg)
-![License](https://img.shields.io/badge/License-MIT-blue.svg)
-
-`STM32` · `Quectel EC200U` · `AT Commands` · `MQTT` · `HTTP/HTTPS` · `SMS` · `TCP/UDP`
-
-</div>
+[Integration](#integration) · [Quick Start](#quick-start) · [Usage Examples](#usage-examples) · [Configuration](#configuration-ril_configh) · [API Overview](#api-overview) · [Porting](#architecture--porting-ril_transport) · [Examples](#examples)
 
 ---
-
-## Why RIL?
-
-If you've ever wired a 4G module to a microcontroller, you know the pain: raw AT commands, string parsing, URC handling, timeouts, and error codes — all mixed into your application code.
-
-**RIL wraps all of that behind a clean C API.** You don't parse `+CMTI: "SM",3` or build `AT+QHTTPPOST` strings by hand. You call:
 
 ```c
-RIL_SMS_SendSMS_Text(number, len, LIB_SMS_CHARSET_GSM, msg, msg_len, &ref);
-RIL_HTTP_Get(&client, 30);
-RIL_MQTT_Publish(&client, 1, "sensors/data", payload, len, QOS_1, false);
+/* Initialize RIL over UART, open PDP data context, and perform an HTTP GET */
+RIL_initialize(&huart1, on_urc, NULL, NULL);
+
+RIL_NW_SetAPNEx(1, RIL_NW_AAuthType_None, RIL_NW_ContextType_IPV4,
+                (char *)"internet", NULL, NULL);
+RIL_NW_OpenPDPContext(1);
+
+RIL_HTTPClient http;
+RIL_HTTP_Init(&http, 1, 0);
+RIL_HTTP_CfgContextId(&http, 1);
+RIL_HTTP_SetURL(&http, "http://httpbin.org/get", 30);
+if (RIL_HTTP_Get(&http, 30) == RIL_HTTP_OK) {
+    RIL_HTTP_ReadToBuf(&http, rxBuf, sizeof(rxBuf) - 1u, &len, 30);
+}
+RIL_HTTP_Stop(&http);
 ```
 
-**The library was designed and tested on the Quectel EC200U** (4G LTE Cat-1), but because Quectel modems share a very similar AT command set, it runs on other Quectel modules (EG915U, EC200A, EC600U, ...) with little or no change. And if you ever need a modem that speaks plain AT — from a SIM800 to a custom device — the underlying `RIL_SendATCmd()` abstraction lets you drive it directly.
+## Overview
 
----
-
-## Table of Contents
-
-- [Features](#features)
-- [Supported Modems](#supported-modems)
-- [Repository Structure](#repository-structure)
-- [Prerequisites](#prerequisites)
-- [Installation](#installation)
-- [Quick Start](#quick-start)
-- [Examples](#examples)
-- [API Reference](#api-reference)
-- [Configuration](#configuration)
-- [Error Handling](#error-handling)
-- [Troubleshooting](#troubleshooting)
-- [Contributing](#contributing)
-- [License](#license)
-
----
-
-## Features
-
-### Core Functionality
-- **AT Command Interface**: Synchronous blocking AT command execution with `RIL_SendATCmd()`
-- **URC Engine**: 40+ built-in Unsolicited Result Code handlers (SMS, calls, network, MQTT, SIM events) parsed into a structured `RIL_URCInfo`
-- **Stream Management**: Efficient UART data streaming with DMA/Interrupt support
-- **Thread Safety**: Optional mutex protection for RTOS environments (`RIL_USE_OS=1`)
-- **Power Management**: Automatic power-cycle and restart with a simple callback interface
-- **Logging**: Configurable debug logging (on/off at compile time)
-- **Error Handling**: Consistent error codes across all modules, plus AT error extraction (`+CME ERROR` / `+CMS ERROR`)
-
-### Communication Modules
-| Module | Description |
-|---|---|
-| **SMS** | Send/receive text & PDU messages, concatenated SMS, status reports |
-| **Network** | GPRS/LTE registration, APN & PDP context, DNS, NTP, signal quality (CSQ + extended LTE) |
-| **HTTP/HTTPS** | Full client: GET/POST/PUT, range requests, SSL, Basic Auth, multipart form-data, file transfers |
-| **MQTT** | MQTT 3.1/3.1.1 client: connect/subscribe/publish, will message, SSL, multiple topics |
-| **Socket** | TCP/UDP sockets with buffer, direct, and transparent access modes |
-| **Telephony** | Voice calls: dial, answer, hangup |
-
-### System Features
-- **SIM Management**: state, IMSI, CCID
-- **System Info**: IMEI, firmware version, manufacturer, model, battery voltage
-- **File System**: list, upload, download, open/read/write/seek on modem storage
-- **Date/Time**: get/set time, NTP sync, time zone update
-
----
+- **Protocol modules:** System, Network, SIM, SMS (Text & PDU), HTTP/HTTPS, MQTT, File (UFS), TCP/UDP Socket, Telephony, and Date/Time.
+- **Static memory in core and SMS:** Core AT/URC handling and SMS encoding/decoding use bounded static or caller-provided buffers with no `malloc`/`free`.
+- **URC handling during AT commands:** Unsolicited lines arriving while an AT command is in flight are buffered in a circular byte-ring (`RIL_URC_RING_SIZE`) and dispatched from `RIL_ServiceRoutine()`.
+- **Bare-metal and RTOS:** Runs bare-metal by default (`RIL_USE_OS=0`) or with CMSIS-RTOS v2 recursive mutex locking (`RIL_USE_OS=1`).
+- **Transport abstraction:** Ships with an STM32 HAL `UARTStream` (DMA/IT) backend and works with custom drivers or host mocks via `RIL_Transport`.
 
 ## Supported Modems
 
-| Modem | Technology | Status |
-|---|---|---|
-| **EC200U** | 2G/3G/4G LTE Cat-1 | ✅ **Designed & tested** |
-| **EG915U** | 2G/3G/4G LTE Cat-1 | ✅ Expected to work (same AT set) |
-| **EC200A** | 2G/3G/4G LTE Cat-1 | ✅ Expected to work |
-| **EC600U** | 2G/3G/4G LTE Cat-1 | ✅ Expected to work |
-| **Any AT-command modem** | — | ⚠️ Via `RIL_SendATCmd()` (see below) |
+| Modem | Manufacturer | Technology | Notes |
+|---|---|---|---|
+| **EC200U** | Quectel | LTE Cat-1 / 2G / 3G | Primary target; tested on hardware with all 9 examples |
+| **SLM320** | MeiG Smart | LTE Cat-1 | Compatible (shared AT command set; not tested on hardware in this repo) |
+| **EG915U / EC200A / EC600U** | Quectel | LTE Cat-1 | Compatible AT command set |
+| **Other AT modems** | Generic | — | Core AT/URC and binary transfer via `RIL_SendATCmd()` / `RIL_SendBinaryData()` |
 
-> **About the EC200U:** this library was originally written for the EC200U module. Because Quectel keeps its AT command interface highly consistent across families, most modules listed above should work out of the box — if a command differs on your module, it's a small, localized fix.
+> Most Quectel LTE Cat-1 modules and the MeiG Smart SLM320 share the same core AT command set for network, HTTP, MQTT, SMS, and sockets. If a specific command differs on your modem variant, it can be adjusted in the relevant module or issued directly with `RIL_SendATCmd()`.
 
-### Using RIL with any AT-command modem
+## Repository Layout
 
-Every higher-level module (SMS, HTTP, MQTT, ...) is built on top of two primitive functions:
-
-```c
-RIL_ATSndError RIL_SendATCmd(const char* atCmd, uint32_t atCmdLen,
-                             Callback_ATResponse atRsp_callBack, void* userData,
-                             uint32_t timeOut);
-
-RIL_ATSndError RIL_SendBinaryData(const uint8_t* data, uint32_t dataLen,
-                                  Callback_ATResponse atRsp_callBack, void* userData,
-                                  uint32_t timeOut);
-```
-
-`RIL_SendATCmd()` handles the entire request/response dance — echo detection, line framing, `OK`/`ERROR`/`+CME ERROR` parsing, timeout — and hands each response line to your callback. This means **any modem that speaks AT can be driven with RIL**, even if you write the module-specific commands yourself:
-
-```c
-// Example: a modem-specific command, using the RIL transport layer
-RIL_SendATCmd("AT+CSQ", 6, my_signal_handler, &rssi, 1000);
-```
-
-The transport layer (UART + streaming) stays identical; only the command strings change.
-
----
-
-## Repository Structure
-
-```
+```text
 ril/
+├── CMakeLists.txt          # CMake target: ril (alias: ril::ril)
 ├── SourceCode/
-│   ├── inc/                    # RIL header files (public API)
-│   └── src/                    # RIL source files
-├── Libs/
-│   ├── Stream/                 # Stream buffer library (vendored)
-│   └── UARTStream/             # UART stream library (vendored)
-├── Example/
-│   └── RIL_Basic/              # STM32F407 + EC200U example project (Keil MDK-ARM)
-├── README.md
-└── LICENSE
+│   ├── inc/                # Public headers (ril.h, ril_config_defaults.h, module headers)
+│   └── src/                # Core AT/URC engine, UARTStream transport, protocol modules
+├── Libs/                   # Vendored Stream and STM32 HAL UARTStream libraries
+├── Example/                # 9 STM32F407 + EC200U example projects (CubeMX, Keil, CMake)
+└── Tests/                  # Unity + CTest suite with mock UART transport
 ```
-
-**Why a `Libs/` folder?** Previously RIL depended on four separate GitHub repositories (Param, Str, Stream, UARTStream), which made integration painful. Now the only two runtime dependencies — Stream and UARTStream — are **vendored directly into this repository**. The Param and Str libraries are no longer needed at all (replaced with standard C string functions). You copy one folder, done.
 
 ---
 
-## Prerequisites
+## Integration
 
-### Hardware
-- An STM32 microcontroller (tested on **STM32F407ZGT6**)
-- A Quectel cellular modem (EC200U / EG915U / ...)
+### Option 1: CMake (`add_subdirectory` / `FetchContent`)
 
-### Software
-- Any C toolchain (tested with **MDK-ARM Keil**)
-- STM32 HAL Library
-- CMSIS
-- Basic understanding of AT commands
+Root [`CMakeLists.txt`](CMakeLists.txt) exports `ril` (`ril::ril`):
 
-### Dependencies
-- STM32 HAL Library (your project provides it)
-- CMSIS-RTOS2 *(optional — only when `RIL_USE_OS=1`)*
-- Stream + UARTStream *(vendored in `Libs/`, no action needed)*
-- `log.h` — a minimal logging interface; see [Configuration](#configuration)
+```cmake
+set(RIL_USE_OS OFF CACHE BOOL "" FORCE)
+set(RIL_LOG_ENABLE ON CACHE BOOL "" FORCE)
+set(RIL_TRANSPORT_UARTSTREAM ON CACHE BOOL "" FORCE)
+set(RIL_HAL_TARGET stm32cubemx CACHE STRING "" FORCE)
+set(RIL_USER_CONFIG_DIR ${CMAKE_CURRENT_SOURCE_DIR}/Core/Inc CACHE PATH "" FORCE)
 
----
-
-## Installation
-
-### 1. Get the code
-
-```bash
-git clone https://github.com/hamsadev/ril.git
-cd ril
+add_subdirectory(path/to/ril ril_build)
+target_link_libraries(my_firmware PRIVATE ril::ril)
 ```
 
-### 2. Copy into your project
+<details>
+<summary>CMake options reference</summary>
 
-```
-YourProject/
-├── Libs/            ← copy from ril/Libs/
-└── SourceCode/      ← copy from ril/SourceCode/
-```
+| Option | Default | Description |
+|---|---|---|
+| `RIL_USE_OS` | `OFF` | Enable CMSIS-RTOS v2 mutex and `osKernelGetTickCount` / `osDelay` |
+| `RIL_LOG_ENABLE` | `OFF` | Enable RIL logging (`log.h` or custom `RIL_LOG_*` macros) |
+| `RIL_TRANSPORT_UARTSTREAM` | `ON` | Compile STM32 `UARTStream` backend (`Libs/Stream` + `Libs/UARTStream`) |
+| `RIL_BUILD_TESTS` | `OFF` | Build the PC test suite under `Tests/` |
+| `RIL_USER_CONFIG_DIR` | `""` | Directory containing user `ril_config.h` |
+| `RIL_HAL_TARGET` | `""` | CMake target providing STM32 HAL headers (`main.h`); auto-detects `stm32cubemx` |
 
-### 3. Add to your build
+</details>
 
-**Include paths** (compiler settings):
+### Option 2: STM32CubeMX / Keil MDK-ARM / IAR / STM32CubeIDE
 
-```
-SourceCode/inc/
-Libs/Stream/
-Libs/UARTStream/
-```
-
-**Source files** (add to your project):
-
-```
-SourceCode/src/*.c
-Libs/Stream/*.c
-Libs/UARTStream/*.c
-```
-
-### 4. Configure UART
-
-| Setting | Value |
-|---|---|
-| Baud rate | 115200 (default) |
-| Data bits | 8 |
-| Stop bits | 1 |
-| Parity | None |
-| Flow control | None |
-| Mode | **DMA or Interrupt for both TX and RX** |
-
-> ⚠️ **Polling mode is not supported** — it would block the main thread. The library requires DMA or interrupt mode.
+1. Copy `SourceCode/` and `Libs/` into your project.
+2. Add include paths: `SourceCode/inc`, `Libs/Stream`, `Libs/UARTStream`.
+3. Add source files to your build: `SourceCode/src/*.c`, `Libs/Stream/*.c`, `Libs/UARTStream/*.c`.
+4. Optionally place `ril_config.h` on your include path (e.g., `Core/Inc/ril_config.h`) or pass `-DRIL_...` preprocessor definitions.
 
 ---
 
 ## Quick Start
 
-This walks through a complete, minimal integration: initialize RIL, wire up the required callbacks, and run the service loop.
+### Hardware & UART Requirements
 
-### Step 1 — Required callbacks
+- **UART mode:** `115200 8N1`, hardware flow control disabled (`None`), with **DMA (recommended) or Interrupts enabled for both RX and TX** and the UART global NVIC interrupt enabled. Polling mode is not supported.
+- **Power supply:** Cellular RF bursts draw > 2 A peaks; size the modem regulator and bulk capacitance accordingly.
+- **Power / Reset pins (optional):** If your modem stays powered on without MCU power control, pass `NULL` as `powerCommandCb` to `RIL_initialize()`. RIL skips power-restart cycling and `RIL_POWER_RESTART_DELAY_MS`. If the MCU drives `PWRKEY`/`RESET`, provide a power callback and set `RIL_POWER_RESTART_DELAY_MS` in `ril_config.h` (the EC200U examples use `13000u`).
 
-RIL needs a few callbacks wired to your hardware. Copy these into your project and adapt the GPIO/UART names to match your CubeMX configuration:
+### 1. Wire UART Callbacks
+
+Add these interrupt hooks for your modem UART (e.g., `USART1`). Implement `on_modem_power` only if your MCU controls `PWRKEY`/`RESET`:
 
 ```c
-/* Power command callback — RIL calls this to power-cycle the modem.
-   Required only if you pass a power callback to RIL_initialize().
-   EC200U: PWRKEY low ≥ 500ms to power on/off, RESET low ≥ 150ms to restart. */
-static void _RIL_PowerCommandCallback(RIL_PowerCommand powerCmd)
+#include "ril.h"
+
+void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
 {
-  switch (powerCmd)
+  if (huart->Instance == USART1) { RIL_rxCpltHandle(); }
+}
+
+void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
+{
+  if (huart->Instance == USART1) { RIL_txCpltHandle(); }
+}
+
+void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
+{
+  if (huart->Instance == USART1) { RIL_errorHandle(); }
+}
+
+/* Optional: omit if modem is always on and pass NULL to RIL_initialize() */
+static void on_modem_power(RIL_PowerCommand cmd)
+{
+  switch (cmd)
   {
   case RIL_POWER_COMMAND_ON:
   case RIL_POWER_COMMAND_OFF:
     HAL_GPIO_WritePin(EC_PWR_KEY_GPIO_Port, EC_PWR_KEY_Pin, GPIO_PIN_RESET);
     HAL_Delay(3000);
     HAL_GPIO_WritePin(EC_PWR_KEY_GPIO_Port, EC_PWR_KEY_Pin, GPIO_PIN_SET);
-    HAL_Delay(3000);
+    break;
   case RIL_POWER_COMMAND_RESTART:
     HAL_GPIO_WritePin(EC_RST_GPIO_Port, EC_RST_Pin, GPIO_PIN_RESET);
     HAL_Delay(150);
@@ -234,443 +148,402 @@ static void _RIL_PowerCommandCallback(RIL_PowerCommand powerCmd)
     break;
   }
 }
-
-/* UART receive-complete interrupt → feed the RIL input stream.
-   Call RIL_rxCpltHandle() from HAL_UART_RxCpltCallback(). */
-void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
-{
-  switch ((uint32_t)huart->Instance)
-  {
-  case USART1_BASE:
-    RIL_rxCpltHandle();
-    break;
-  }
-}
-
-/* UART transmit-complete interrupt → advance the RIL output stream. */
-void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
-{
-  switch ((uint32_t)huart->Instance)
-  {
-  case USART1_BASE:
-    RIL_txCpltHandle();
-    break;
-  }
-}
 ```
 
-> **Note:** `RIL_rxCpltHandle()` / `RIL_txCpltHandle()` must be called from the UART HAL interrupt callbacks — this is how incoming modem data reaches RIL. If your UART is not `USART1`, change the `case` label accordingly.
-
-### Step 2 — Initialize and run
+### 2. Initialize & Run `RIL_ServiceRoutine()`
 
 ```c
 #include "ril.h"
-#include "log.h"
+#include "ril_system.h"
 
-// UART handle for modem communication (from CubeMX)
-extern UART_HandleTypeDef huart1;
-
-int main(void)
+static void on_urc(RIL_URCInfo *info)
 {
-    // Standard HAL init (from CubeMX)
-    HAL_Init();
-    SystemClock_Config();
-    MX_USART1_UART_Init();
-
-    // Optional: debug logging on a separate UART
-    SerialLog_Init(&huart5);
-
-    // Initialize RIL:
-    //   param 1: UART connected to the modem
-    //   param 2: URC callback (NULL = ignore unsolicited events)
-    //   param 3: power command callback (NULL = no auto power-cycle)
-    //   param 4: init result callback (NULL = not needed)
-    if (RIL_initialize(&huart1, NULL, _RIL_PowerCommandCallback, NULL) != RIL_AT_SUCCESS)
-    {
-        logError("RIL initialization failed");
-        while (1);
-    }
-
-    logInfo("RIL initialized successfully");
-
-    // Main loop
-    while (1)
-    {
-        // Process incoming URCs (non-blocking — call regularly!)
-        RIL_ServiceRoutine();
-
-        // Your application code here.
-        // NOTE: RIL_SendATCmd() and module APIs are blocking — they wait for
-        // the modem's response before returning.
-    }
+  switch (info->urcType)
+  {
+  case URC_CMTI:
+    /* +CMTI: "<storage>",<index> -> info->params[0].str, info->params[1].str */
+    break;
+  case URC_CREG:
+  case URC_CEREG:
+    /* Network registration status changed */
+    break;
+  case URC_QMTRECV:
+    /* Incoming MQTT message */
+    break;
+  default:
+    break;
+  }
 }
 ```
 
-### Step 3 — Receiving URCs (optional but recommended)
-
-To react to incoming SMS, network changes, MQTT messages, etc., pass a URC callback to `RIL_initialize()`:
+**Bare-metal (`RIL_USE_OS=0`, default):**
 
 ```c
-#include "ril_urc.h"
-
-void my_urc_callback(RIL_URCInfo* info)
+int main(void)
 {
-    switch (info->urcType)
-    {
-    case URC_CMTI:   // New SMS: +CMTI: "SM",<index>
-        // info->params[0].str = "SM", info->params[1].str = "3"
-        logInfo("New SMS at index %s", info->params[1].str);
-        break;
+  HAL_Init();
+  SystemClock_Config();
+  MX_GPIO_Init();
+  MX_DMA_Init();
+  MX_USART1_UART_Init();
 
-    case URC_CREG:   // Network registration: +CREG: <stat>
-        logInfo("Network state: %s", info->params[0].str);
-        break;
+  /* Pass on_modem_power instead of NULL if MCU controls PWRKEY/RESET */
+  if (RIL_initialize(&huart1, on_urc, NULL, NULL) != RIL_AT_SUCCESS)
+  {
+    Error_Handler();
+  }
 
-    case URC_QMTRECV: // MQTT message received
-        logInfo("MQTT message on topic %s", info->params[2].str);
-        break;
+  char imei[32] = {0};
+  RIL_SYS_GetIMEI(imei);
 
-    default:
-        break;
-    }
+  while (1)
+  {
+    RIL_ServiceRoutine();
+    HAL_Delay(20);
+  }
 }
-
-// Pass it during init:
-RIL_initialize(&huart1, my_urc_callback, _RIL_PowerCommandCallback, NULL);
 ```
 
-`RIL_URCInfo` gives you the parsed event type (`urcType`) and up to 8 parameters as strings (`params[].str` + `params[].len`) — no manual string parsing needed.
+**CMSIS-RTOS v2 / FreeRTOS (`RIL_USE_OS=1`):**
+
+With `RIL_USE_OS=1`, AT transactions and URC queue access are guarded by a recursive CMSIS-RTOS v2 mutex, allowing application tasks to call `RIL_*` APIs safely while a dedicated task services URCs. Because the OS transport uses `osDelay()` and `osKernelGetTickCount()`, call `RIL_initialize()` after `osKernelStart()` (from inside a task):
+
+```c
+void RilServiceTask(void *argument)
+{
+  (void)argument;
+
+  if (RIL_initialize(&huart1, on_urc, NULL, NULL) != RIL_AT_SUCCESS)
+  {
+    Error_Handler();
+  }
+
+  for (;;)
+  {
+    RIL_ServiceRoutine();
+    osDelay(20);
+  }
+}
+```
+
+---
+
+## Usage Examples
+
+### Cellular Data + HTTP GET
+
+```c
+#include "ril_sim.h"
+#include "ril_network.h"
+#include "ril_http.h"
+
+bool fetch_http_get(const char *apn, uint8_t *rxBuf, uint32_t rxBufSize, uint32_t *outLen)
+{
+  Enum_SIMState sim = SIM_STAT_UNSPECIFIED;
+  RIL_NW_State gprs = RIL_NW_State_Unknown;
+
+  if (RIL_SIM_GetSimState(&sim) != RIL_AT_SUCCESS || sim != SIM_STAT_READY)
+    return false;
+
+  if (RIL_NW_GetGPRSState(&gprs) != RIL_AT_SUCCESS ||
+      (gprs != RIL_NW_State_Registered && gprs != RIL_NW_State_RegisteredRoaming))
+    return false;
+
+  if (RIL_NW_SetAPNEx(1, RIL_NW_AAuthType_None, RIL_NW_ContextType_IPV4,
+                      (char *)apn, NULL, NULL) != RIL_AT_SUCCESS ||
+      RIL_NW_OpenPDPContext(1) != RIL_AT_SUCCESS)
+    return false;
+
+  RIL_HTTPClient http;
+  RIL_HTTP_Init(&http, 1, 0); /* PDP cid=1, sslctx=0 (HTTP) */
+  RIL_HTTP_CfgContextId(&http, 1);
+  RIL_HTTP_CfgSSL(&http, 0);
+  RIL_HTTP_CfgRspHeader(&http, false);
+
+  bool ok = false;
+  if (RIL_HTTP_SetURL(&http, "http://httpbin.org/get", 30) == RIL_HTTP_OK &&
+      RIL_HTTP_Get(&http, 30) == RIL_HTTP_OK)
+  {
+    if (RIL_HTTP_ReadToBuf(&http, rxBuf, rxBufSize - 1u, outLen, 30) == RIL_HTTP_OK)
+    {
+      rxBuf[*outLen] = '\0';
+      ok = true;
+    }
+  }
+  RIL_HTTP_Stop(&http);
+  return ok;
+}
+```
+
+### MQTT Connect, Subscribe & Publish
+
+```c
+#include "ril_mqtt_client.h"
+
+bool mqtt_publish_example(void)
+{
+  RIL_MQTTClient mqtt;
+  const char *payload = "{\"temp\":24.5}";
+
+  if (RIL_MQTT_InitClient(&mqtt, "stm32-node-1", NULL, NULL, 60, true) != RIL_MQTT_ERR_OK)
+    return false;
+
+  RIL_MQTT_ConfigVersion(&mqtt, MQTT_VERSION_3_1_1);
+  RIL_MQTT_ConfigReceiveMode(&mqtt, MQTT_RECV_MODE_URC, 1);
+
+  if (RIL_MQTT_Open(&mqtt, "broker.hivemq.com", 1883) != RIL_MQTT_ERR_OK ||
+      RIL_MQTT_Connect(&mqtt) != RIL_MQTT_ERR_OK)
+  {
+    RIL_MQTT_Close(&mqtt);
+    return false;
+  }
+
+  RIL_MQTT_Subscribe(&mqtt, 1, "devices/node1/cmd", QOS_1);
+  return (RIL_MQTT_Publish(&mqtt, 2, "devices/node1/telemetry",
+                           (const uint8_t *)payload, (uint32_t)strlen(payload),
+                           QOS_1, false) == RIL_MQTT_ERR_OK);
+}
+```
+
+<details>
+<summary><b>More snippets: Send Text SMS & TCP Client Socket</b></summary>
+
+**Text SMS ([`Example/RIL_SMS`](Example/RIL_SMS/)):**
+```c
+#include "ril_sms.h"
+
+bool sms_send_example(void)
+{
+  uint32_t msgRef = 0;
+  char number[] = "+15551234567";
+  uint8_t text[] = "Hello from STM32 + RIL";
+
+  if (RIL_SMS_SetStorage(RIL_SMS_STORAGE_TYPE_SM, NULL, NULL) != RIL_AT_SUCCESS)
+    return false;
+
+  return (RIL_SMS_SendSMS_Text(number, (uint8_t)strlen(number),
+                               LIB_SMS_CHARSET_GSM, text,
+                               sizeof(text) - 1u, &msgRef) == RIL_AT_SUCCESS);
+}
+```
+
+**TCP Client Socket ([`Example/RIL_Socket`](Example/RIL_Socket/)):**
+```c
+#include "ril_socket.h"
+
+void tcp_echo_example(void)
+{
+  uint8_t sockId = 0;
+  const uint8_t tx[] = "PING\r\n";
+  uint8_t rx[128];
+  uint32_t rxLen = 0;
+
+  if (RIL_SOC_Open(1, RIL_SOC_TYPE_TCP, "tcpbin.com", 4242, 0,
+                   RIL_SOC_ACCESS_BUFFER, &sockId) == RIL_SOC_SUCCESS)
+  {
+    if (RIL_SOC_Send(sockId, tx, sizeof(tx) - 1u, NULL, 0) == RIL_SOC_SUCCESS)
+    {
+      RIL_SOC_Recv(sockId, rx, sizeof(rx), &rxLen);
+    }
+    RIL_SOC_Close(sockId);
+  }
+}
+```
+
+</details>
+
+---
+
+## Configuration (`ril_config.h`)
+
+[`SourceCode/inc/ril_config_defaults.h`](SourceCode/inc/ril_config_defaults.h) resolves settings in this precedence order:
+1. Compiler `-D` preprocessor defines
+2. User `ril_config.h` on the include path (auto-detected via `__has_include("ril_config.h")`, or forced with `-DRIL_USE_CONFIG_HEADER=1`)
+3. Built-in `#ifndef` defaults
+
+| Macro | Default | Description |
+|---|---|---|
+| `RIL_USE_OS` | `0` | `1` = CMSIS-RTOS v2 mutex + `osDelay`/`osKernelGetTickCount`; `0` = bare-metal `HAL_Delay`/`HAL_GetTick` |
+| `RIL_LOG_ENABLE` | `0` | `1` = enable RIL logs; `0` = compile out logs as `((void)0)` |
+| `RIL_TRANSPORT_UARTSTREAM` | `1` | `1` = compile STM32 `UARTStream` backend; `0` = custom transport only |
+| `RIL_RX_STREAM_SIZE` | `512` | UART RX ring buffer size (bytes) |
+| `RIL_TX_STREAM_SIZE` | `512` | UART TX ring buffer size (bytes) |
+| `RIL_LINE_LEN` | `512` | Max single AT/URC line buffer (bytes) |
+| `RIL_URC_RING_SIZE` | `1024u` | Circular byte-ring size (bytes) for URCs arriving during active AT commands |
+| `RIL_URC_QUEUE_SIZE` | `8u` | Deprecated compatibility macro (superseded by `RIL_URC_RING_SIZE`) |
+| `RIL_INIT_RETRY` | `10` | `AT` sync retries inside `RIL_deInitialize()` |
+| `RIL_POWER_RESTART_DELAY_MS` | `1000u` | Settling delay (ms) after `RIL_POWER_COMMAND_RESTART` (ignored when `powerCommandCb == NULL`; examples use `13000u`) |
+| `RIL_INIT_ENABLE_CTZU` | `0` | `1` = send `AT+CTZU=1` during `RIL_deInitialize()` |
+| `RIL_URC_QIND_CSQ_DEFAULT` | `0` | Default enable flag for `URC_QIND_CSQ` in [`ril_urc.h`](SourceCode/inc/ril_urc.h) |
+
+<details>
+<summary>Sample <code>Core/Inc/ril_config.h</code> with custom logger</summary>
+
+When `RIL_LOG_ENABLE == 1`, RIL includes `"log.h"` by default. To map logs to another logger (`printf`, RTT, etc.) without `log.h`, define all five `RIL_LOG_*` macros in `ril_config.h`:
+
+```c
+#ifndef _RIL_CONFIG_H_
+#define _RIL_CONFIG_H_
+
+#include "my_platform_log.h"
+
+#define RIL_USE_OS                 1
+#define RIL_LOG_ENABLE             1
+#define RIL_URC_RING_SIZE          1024u
+#define RIL_POWER_RESTART_DELAY_MS 13000u
+#define RIL_INIT_ENABLE_CTZU       1
+
+#define RIL_LOG_TRACE(fmt, ...)    MY_LOG_TRACE(fmt, ##__VA_ARGS__)
+#define RIL_LOG_DEBUG(fmt, ...)    MY_LOG_DEBUG(fmt, ##__VA_ARGS__)
+#define RIL_LOG_INFO(fmt, ...)     MY_LOG_INFO(fmt, ##__VA_ARGS__)
+#define RIL_LOG_WARN(fmt, ...)     MY_LOG_WARN(fmt, ##__VA_ARGS__)
+#define RIL_LOG_ERROR(fmt, ...)    MY_LOG_ERROR(fmt, ##__VA_ARGS__)
+
+#endif /* _RIL_CONFIG_H_ */
+```
+
+</details>
+
+---
+
+## API Overview
+
+| Module | Header | Main Functions |
+|---|---|---|
+| **Core & Transport** | [`ril.h`](SourceCode/inc/ril.h), [`ril_transport.h`](SourceCode/inc/ril_transport.h) | `RIL_initialize`, `RIL_initializeWithTransport`, `RIL_deInitialize`, `RIL_ServiceRoutine`, `RIL_SendATCmd`, `RIL_SendBinaryData`, `RIL_AT_GetErrCode` |
+| **System** | [`ril_system.h`](SourceCode/inc/ril_system.h) | `RIL_SYS_GetIMEI`, `RIL_SYS_GetFirmwareVersion`, `RIL_SYS_GetModel`, `RIL_SYS_GetSerialNumber`, `RIL_SYS_GetPowerSupply`, `RIL_SYS_GetFullSystemReport`, `RIL_SYS_PowerOff` |
+| **SIM** | [`ril_sim.h`](SourceCode/inc/ril_sim.h) | `RIL_SIM_GetSimState`, `RIL_SIM_GetIMSI`, `RIL_SIM_GetCCID` |
+| **Network** | [`ril_network.h`](SourceCode/inc/ril_network.h) | `RIL_NW_GetGSMState`, `RIL_NW_GetGPRSState`, `RIL_NW_SetAPNEx`, `RIL_NW_OpenPDPContext`, `RIL_NW_GetIP`, `RIL_NW_SetDNS`, `RIL_NW_GetSignalQuality`, `RIL_NW_GetExtendedSignalQuality`, `RIL_NW_SetNTP` |
+| **SMS** | [`ril_sms.h`](SourceCode/inc/ril_sms.h), [`lib_ril_sms.h`](SourceCode/inc/lib_ril_sms.h) | `RIL_SMS_SetStorage`, `RIL_SMS_GetStorage`, `RIL_SMS_SendSMS_Text`, `RIL_SMS_SendSMS_PDU`, `RIL_SMS_ReadSMS_Text`, `RIL_SMS_ReadSMS_PDU`, `RIL_SMS_DeleteSMS` |
+| **HTTP / HTTPS** | [`ril_http.h`](SourceCode/inc/ril_http.h) | `RIL_HTTP_Init`, `RIL_HTTP_CfgContextId`, `RIL_HTTP_CfgSSL`, `RIL_HTTP_SetURL`, `RIL_HTTP_Get`, `RIL_HTTP_Post`, `RIL_HTTP_Put`, `RIL_HTTP_ReadToBuf`, `RIL_HTTP_ReadLineStream`, `RIL_HTTP_Stop` |
+| **MQTT** | [`ril_mqtt_client.h`](SourceCode/inc/ril_mqtt_client.h) | `RIL_MQTT_InitClient`, `RIL_MQTT_ConfigSSL`, `RIL_MQTT_ConfigWill`, `RIL_MQTT_Open`, `RIL_MQTT_Connect`, `RIL_MQTT_Subscribe`, `RIL_MQTT_Publish`, `RIL_MQTT_ReadMessage`, `RIL_MQTT_Close` |
+| **File / UFS** | [`ril_file.h`](SourceCode/inc/ril_file.h) | `RIL_FILE_GetSpace`, `RIL_FILE_List`, `RIL_FILE_Upload`, `RIL_FILE_Download`, `RIL_FILE_Open`, `RIL_FILE_Read`, `RIL_FILE_Write`, `RIL_FILE_Seek`, `RIL_FILE_Close`, `RIL_FILE_Delete` |
+| **Socket** | [`ril_socket.h`](SourceCode/inc/ril_socket.h) | `RIL_SOC_Open`, `RIL_SOC_Send`, `RIL_SOC_Recv`, `RIL_SOC_GetStates`, `RIL_SOC_Close` |
+| **Telephony** | [`ril_telephony.h`](SourceCode/inc/ril_telephony.h) | `RIL_Telephony_Dial`, `RIL_Telephony_Answer`, `RIL_Telephony_Hangup` |
+| **Date / Time** | [`ril_dateTime.h`](SourceCode/inc/ril_dateTime.h) | `RIL_DateTime_Get`, `RIL_DateTime_Set`, `RIL_TimeZoneUpdate_Set`, `RIL_TimeZone_Get` |
+
+### Error Handling
+
+Core functions return [`RIL_ATSndError`](SourceCode/inc/ril_error.h) (`RIL_AT_SUCCESS = 0`, `RIL_AT_FAILED = -1`, `RIL_AT_TIMEOUT = -2`, `RIL_AT_BUSY = -3`, `RIL_AT_INVALID_PARAM = -4`, `RIL_AT_UNINITIALIZED = -5`). Protocol headers (`ril_http.h`, `ril_mqtt_client.h`, `ril_file.h`, `ril_socket.h`) define typed error enums. When an AT command fails with `+CME ERROR: <code>` or `+CMS ERROR: <code>`, retrieve the code via `RIL_AT_GetErrCode()`:
+
+```c
+RIL_ATSndError err = RIL_SMS_SendSMS_Text(number, len, LIB_SMS_CHARSET_GSM, msg, msgLen, &ref);
+switch (err)
+{
+case RIL_AT_SUCCESS:
+  break;
+case RIL_AT_TIMEOUT:
+  /* Modem did not respond within timeout */
+  break;
+case RIL_AT_FAILED:
+  /* Inspect RIL_AT_GetErrCode() for +CME/+CMS error code */
+  break;
+default:
+  break;
+}
+```
+
+---
+
+## Architecture & Porting (`RIL_Transport`)
+
+All core AT framing and protocol modules talk to I/O and time exclusively through [`RIL_Transport`](SourceCode/inc/ril_transport.h):
+
+```text
+Application
+  └── Protocol Modules (HTTP, MQTT, SMS, Socket, File, Network, ...)
+        └── RIL Core (AT Engine, Binary Framing, URC Parser & Ring Buffer)
+              └── RIL_Transport
+                    ├── STM32 UARTStream (DMA / IT)   [RIL_TRANSPORT_UARTSTREAM=1]
+                    └── Custom MCU / POSIX / PC Mock  [RIL_TRANSPORT_UARTSTREAM=0]
+```
+
+To run RIL on another MCU (ESP32, nRF, STM32 LL), POSIX UART, or a custom driver, set `RIL_TRANSPORT_UARTSTREAM=0` and pass a [`RIL_Transport`](SourceCode/inc/ril_transport.h) table:
+
+```c
+static const RIL_Transport myTransport = {
+    .write            = my_uart_write,
+    .flush            = my_uart_flush,
+    .available        = my_uart_available,
+    .readBytes        = my_uart_read_bytes,
+    .readUntilChar    = my_uart_read_until_char,
+    .readUntilPattern = my_uart_read_until_pattern,
+    .txSpace          = my_uart_tx_space,
+    .txPending        = my_uart_tx_pending,
+    .getTickMs        = my_get_tick_ms,
+    .delayMs          = my_delay_ms,
+    .ctx              = &myUartCtx
+};
+
+RIL_initializeWithTransport(&myTransport, on_urc, NULL, NULL);
+```
+
+See [`ril_transport_uartstream.c`](SourceCode/src/ril_transport_uartstream.c) and [`ril_transport_mock.c`](Tests/mock/ril_transport_mock.c) for reference implementations.
 
 ---
 
 ## Examples
 
-A complete, working **STM32F407 + EC200U** example project is included in [`Example/RIL_Basic/`](Example/RIL_Basic/) (Keil MDK-ARM, CubeMX-generated). It shows:
+Nine **STM32F407 + Quectel EC200U** examples live under [`Example/`](Example/). Each includes a CubeMX `.ioc`, Keil MDK-ARM `.uvprojx`, `Core/Inc/ril_config.h`, `SerialLog` on `UART5`, and a `CMakeLists.txt`:
 
-- Full `main.c` with power & UART callbacks (the ones above)
-- DMA-based UART configuration for the modem (`usart.c`)
-- Debug logging over a second UART
-
-### Send SMS
-
-```c
-#include "ril_sms.h"
-
-void send_sms_example(void)
-{
-    char phone_number[] = "+1234567890";
-    char message[] = "Hello from STM32!";
-
-    uint32_t msg_ref;
-    int32_t result = RIL_SMS_SendSMS_Text(
-        phone_number,
-        strlen(phone_number),
-        LIB_SMS_CHARSET_GSM,   // GSM 7-bit encoding
-        (uint8_t*) message,
-        strlen(message),
-        &msg_ref
-    );
-
-    if (result == RIL_AT_SUCCESS)
-    {
-        logInfo("SMS sent successfully, ref: %lu", msg_ref);
-    }
-    else
-    {
-        logError("SMS send failed: %d", result);
-    }
-}
-```
-
-### HTTP GET
-
-```c
-#include "ril_http.h"
-
-void http_get_example(void)
-{
-    RIL_HTTPClient client;
-
-    // Context ID 1, no SSL
-    RIL_HTTP_Init(&client, 1, 0);
-    RIL_HTTP_CfgContextId(&client, 1);
-    RIL_HTTP_CfgUserAgent(&client, "STM32-RIL/1.0");
-
-    if (RIL_HTTP_SetURL(&client, "http://httpbin.org/get", 30) == RIL_HTTP_OK)
-    {
-        if (RIL_HTTP_Get(&client, 30) == RIL_HTTP_OK)
-        {
-            uint8_t buffer[1024];
-            uint32_t actual_len;
-            if (RIL_HTTP_ReadToBuf(&client, buffer, sizeof(buffer),
-                                   &actual_len, 30) == RIL_HTTP_OK)
-            {
-                logInfo("HTTP Response: %.*s", actual_len, buffer);
-            }
-        }
-    }
-}
-```
-
-### HTTP POST
-
-```c
-#include "ril_http.h"
-
-void http_post_example(void)
-{
-    RIL_HTTPClient client;
-
-    RIL_HTTP_Init(&client, 1, 0);
-    RIL_HTTP_CfgContextId(&client, 1);
-    RIL_HTTP_CfgContentType(&client, RIL_HTTP_CONTENT_TYPE_APPLICATION_X_WWW_FORM_URL_ENCODED);
-
-    if (RIL_HTTP_SetURL(&client, "http://httpbin.org/post", 30) == RIL_HTTP_OK)
-    {
-        const char* post_data = "field1=value1&field2=value2";
-        if (RIL_HTTP_Post(&client, post_data, strlen(post_data), 10, 30) == RIL_HTTP_OK)
-        {
-            uint8_t buffer[1024];
-            uint32_t actual_len;
-            if (RIL_HTTP_ReadToBuf(&client, buffer, sizeof(buffer), &actual_len, 30) == RIL_HTTP_OK)
-            {
-                logInfo("POST Response: %.*s", actual_len, buffer);
-            }
-        }
-    }
-}
-```
-
-### Complete IoT flow (network → HTTP → MQTT)
-
-```c
-#include "ril.h"
-#include "ril_network.h"
-#include "ril_http.h"
-#include "ril_mqtt_client.h"
-
-void iot_application(void)
-{
-    // Initialize RIL
-    RIL_initialize(&huart1, NULL, _RIL_PowerCommandCallback, NULL);
-
-    // Configure network and open PDP context
-    RIL_NW_SetAPN(1, RIL_NW_ContextType_IPV4, "internet");
-    RIL_NW_OpenPDPContext(1);
-    // ... wait for network registration (or use the URC callback) ...
-
-    // Send HTTP POST
-    RIL_HTTPClient http_client;
-    RIL_HTTP_Init(&http_client, 1, 0);
-    RIL_HTTP_SetURL(&http_client, "https://api.thingspeak.com/update", 30);
-    RIL_HTTP_Post(&http_client, "field1=25.6", 11, 10, 30);
-
-    // Connect to MQTT and publish
-    RIL_MQTTClient mqtt_client;
-    RIL_MQTT_InitClient(&mqtt_client, "stm32_client", NULL, NULL, 60, true);
-    RIL_MQTT_Open(&mqtt_client, "broker.hivemq.com", 1883);
-    RIL_MQTT_Connect(&mqtt_client);
-    RIL_MQTT_Publish(&mqtt_client, 1, "sensors/data", payload, len, QOS_1, false);
-}
-```
-
----
-
-## API Reference
-
-### Understanding AT Commands vs URCs
-
-RIL handles two kinds of modem communication:
-
-#### AT Commands (Synchronous / Blocking)
-- **Purpose**: send a command and wait for the modem's response
-- **Behavior**: `RIL_SendATCmd()` blocks until a response or timeout
-- **Use cases**: send SMS, HTTP requests, configuration
-- **Example**: `RIL_SMS_SendSMS_Text()` internally uses blocking AT commands
-
-#### URCs — Unsolicited Result Codes (Asynchronous / Non-blocking)
-- **Purpose**: modem-initiated events (incoming SMS, network changes, MQTT messages)
-- **Behavior**: processed by `RIL_ServiceRoutine()` without blocking, then delivered to your callback
-- **Use cases**: real-time event handling, status monitoring
-
-```c
-// Blocking AT command — waits for the modem's response
-RIL_ATSndError result = RIL_SMS_SendSMS_Text(number, len, charset, msg, msg_len, &ref);
-
-// Non-blocking URC processing — call regularly in your main loop
-RIL_ServiceRoutine();  // detects and dispatches incoming URCs
-```
-
-### Core RIL Functions
-
-```c
-// Initialization
-RIL_ATSndError RIL_initialize(UART_HandleTypeDef* uart,
-                              RIL_URCIndicationCallback urcCb,
-                              RIL_PowerCommandCallback powerCommandCb,
-                              RIL_InitialResultCallback initialResultCb);
-RIL_ATSndError RIL_deInitialize(void);
-bool  RIL_IsModulePowered(void);
-
-// Service loop — call regularly (e.g. every 50 ms)
-void  RIL_ServiceRoutine(void);
-
-// UART interrupt hooks — call from HAL_UART_RxCpltCallback / TxCpltCallback
-Stream_Result RIL_rxCpltHandle(void);
-Stream_Result RIL_txCpltHandle(void);
-Stream_Result RIL_errorHandle(void);
-
-// Low-level AT transport (blocking)
-RIL_ATSndError RIL_SendATCmd(const char* atCmd, uint32_t atCmdLen,
-                             Callback_ATResponse atRsp_callBack, void* userData,
-                             uint32_t timeOut);
-RIL_ATSndError RIL_SendATCmdWithPrompt(const char* atCmd, uint32_t atCmdLen,
-                                       Callback_ATResponse atRsp_callBack,
-                                       void* userData, uint32_t timeOut);
-RIL_ATSndError RIL_SendBinaryData(const uint8_t* data, uint32_t dataLen,
-                                  Callback_ATResponse atRsp_callBack, void* userData,
-                                  uint32_t timeOut);
-
-// Error info
-uint16_t RIL_AT_GetErrCode(void);
-```
-
-**Note**: `powerCommandCb` and `initialResultCb` may be `NULL`. The power callback is used for automatic power-cycle during initialization (up to 3 retries).
-
-### Module APIs
-
-For detailed API documentation, refer to the header files:
-
-| Module | Header | Highlights |
+| Example | Modules | Description |
 |---|---|---|
-| SMS | `ril_sms.h` | Text/PDU send & receive, concatenated SMS |
-| Network | `ril_network.h` | Registration, APN, PDP context, DNS, NTP, signal quality |
-| HTTP | `ril_http.h` | GET/POST/PUT, SSL, auth, multipart, file transfer |
-| MQTT | `ril_mqtt_client.h` | MQTT 3.1/3.1.1, SSL, will message, multi-subscribe |
-| Socket | `ril_socket.h` | TCP/UDP, buffer/direct/transparent modes |
-| SIM | `ril_sim.h` | SIM state, IMSI, CCID |
-| File | `ril_file.h` | Modem file system: upload/download/list/open |
-| System | `ril_system.h` | IMEI, firmware version, power off |
-| Telephony | `ril_telephony.h` | Voice calls |
-| Date/Time | `ril_dateTime.h` | Time, time zone, NTP sync |
+| [`Example/RIL_Basic`](Example/RIL_Basic/) | `ril`, `ril_system` | Init/power callbacks, URC dispatch, system report, battery, alive check |
+| [`Example/RIL_Network_SIM`](Example/RIL_Network_SIM/) | `ril_sim`, `ril_network` | SIM state, IMSI/CCID, GSM/GPRS registration, CSQ + LTE signal info, APN/DNS/PDP IP |
+| [`Example/RIL_SMS`](Example/RIL_SMS/) | `ril_sms`, `lib_ril_sms` | Storage query/select, text SMS send, `+CMTI` receive, read and delete |
+| [`Example/RIL_HTTP`](Example/RIL_HTTP/) | `ril_http`, `ril_network` | PDP activation, HTTP GET (`ReadToBuf`), HTTP POST (`ReadLineStream`), HTTPS SSL config |
+| [`Example/RIL_MQTT`](Example/RIL_MQTT/) | `ril_mqtt_client`, `ril_network` | Client init, LWT, broker open/connect, subscribe, publish, `+QMTRECV`/`+QMTSTAT` reconnect |
+| [`Example/RIL_File`](Example/RIL_File/) | `ril_file` | UFS space/free, `Mkdir`/`Upload`/`List`/`Download`, binary Open/Write/Seek/Read/Close |
+| [`Example/RIL_Socket`](Example/RIL_Socket/) | `ril_socket`, `ril_network` | TCP client `RIL_SOC_Open`, `RIL_SOC_GetStates`, `RIL_SOC_Send`, `RIL_SOC_Recv`, `RIL_SOC_Close` |
+| [`Example/RIL_Telephony`](Example/RIL_Telephony/) | `ril_telephony` | Incoming `+CLIP`/`+CRING` auto-answer and hangup, optional `RIL_Telephony_Dial` |
+| [`Example/RIL_DateTime`](Example/RIL_DateTime/) | `ril_dateTime`, `ril_network` | RTC `Get`/`Set`, NITZ (`CTZU`/`CTZR` and `+CTZV`/`+CTZE` URCs), NTP sync |
+
+<details>
+<summary>Building an example (Keil MDK-ARM or CMake)</summary>
+
+- **Keil MDK-ARM:** Open `Example/<Name>/MDK-ARM/<Name>.uvprojx` and build (`F7`).
+- **CMake (`arm-none-eabi-gcc`):**
+  ```bash
+  cmake -S Example/RIL_Basic -B build/ex_basic -G Ninja \
+        -DCMAKE_SYSTEM_NAME=Generic \
+        -DCMAKE_C_COMPILER=arm-none-eabi-gcc \
+        -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY
+  cmake --build build/ex_basic
+  ```
+
+</details>
 
 ---
 
-## Configuration
+## Running Tests
 
-### Compile-time Configuration
+A Unity/CTest suite using a mock UART transport lives under [`Tests/`](Tests/) and compiles natively on PC without STM32 hardware:
 
-All options live in `ril.h`:
-
-```c
-// Logging
-#define RIL_LOG_ENABLE 1        // Enable debug logging (0 = disabled)
-
-// Buffer sizes
-#define RIL_RX_STREAM_SIZE 512  // Receive buffer size
-#define RIL_TX_STREAM_SIZE 512  // Transmit buffer size
-
-// RTOS support
-#define RIL_USE_OS 1            // Enable thread safety (needs CMSIS-RTOS2)
-```
-
-### Logging
-
-RIL uses a small set of log macros (`logTrace`, `logInfo`, `logWarn`, `logError`). If you don't have a logging implementation, simply keep `RIL_LOG_ENABLE 0` — all log calls compile out to nothing.
-
-### Thread Safety
-
-With `RIL_USE_OS=1`, RIL serializes AT commands and URC processing with a mutex (CMSIS-RTOS2). Initialize the RTOS kernel before calling `RIL_initialize()`.
-
----
-
-## Error Handling
-
-### Error Codes
-
-```c
-typedef enum {
-    RIL_AT_SUCCESS = 0,        // Operation successful
-    RIL_AT_FAILED = -1,        // Operation failed
-    RIL_AT_TIMEOUT = -2,       // Operation timeout
-    RIL_AT_BUSY = -3,          // System busy
-    RIL_AT_INVALID_PARAM = -4, // Invalid parameters
-    RIL_AT_UNINITIALIZED = -5  // RIL not initialized
-} RIL_ATSndError;
-```
-
-When a command fails, the modem's specific error code (e.g. from `+CME ERROR: <code>`) is captured and can be read with `RIL_AT_GetErrCode()`.
-
-### Recommended Pattern
-
-```c
-RIL_ATSndError result = RIL_SMS_SendSMS_Text(number, len, charset, msg, msg_len, &ref);
-
-switch (result) {
-    case RIL_AT_SUCCESS:
-        logInfo("SMS sent successfully");
-        break;
-    case RIL_AT_TIMEOUT:
-        logWarn("SMS send timeout, retrying...");
-        // Implement retry logic
-        break;
-    case RIL_AT_FAILED:
-        logError("SMS send failed, error code: %d", RIL_AT_GetErrCode());
-        break;
-    default:
-        logError("Unexpected error: %d", result);
-        break;
-}
+```bash
+cmake -B build -G Ninja -DRIL_BUILD_TESTS=ON
+cmake --build build
+ctest --test-dir build --output-on-failure
 ```
 
 ---
 
 ## Troubleshooting
 
-### Common Issues
-
-1. **RIL initialization fails**
-   - Check UART configuration (baud, DMA/IT mode)
-   - Verify modem power supply
-   - Ensure the power callback properly drives PWRKEY (≥ 500 ms low pulse)
-   - Check if the modem answers `AT` using `RIL_IsModulePowered()`
-
-2. **Network registration issues**
-   - Check SIM card insertion
-   - Verify APN settings
-   - Check signal strength
-
-3. **HTTP/HTTPS failures**
-   - Ensure the PDP context is active before HTTP calls
-   - Check SSL configuration
-   - Verify URL format
-
-4. **MQTT connection issues**
-   - Check broker address and port
-   - Verify client credentials
-   - Check network connectivity
-
-### Debug Tips
-
-1. Enable logging (`RIL_LOG_ENABLE 1`) to see detailed operation traces
-2. Test commands directly with a terminal before using them from code
-3. Check signal quality before data operations
-4. Monitor power supply stability — EC200U draws significant current peaks
+| Symptom | Likely Cause | Fix |
+|---|---|---|
+| `RIL_initialize()` returns `RIL_AT_TIMEOUT` | UART callbacks missing, wrong baud rate, or insufficient boot wait | Verify `115200 8N1` and RX/TX DMA or IT callbacks (`RIL_rxCpltHandle`, `RIL_txCpltHandle`, `RIL_errorHandle`). If using a power callback, check `PWRKEY`/`RESET` polarity and `RIL_POWER_RESTART_DELAY_MS`; if modem is always on, pass `NULL` |
+| Modem resets during boot or attach | Supply brownout on RF burst | Ensure the rail supports > 2 A peaks with bulk capacitance close to the module |
+| URCs dropped or delayed | `RIL_ServiceRoutine()` called too rarely or ring full | Call `RIL_ServiceRoutine()` every 20 to 50 ms and increase `RIL_URC_RING_SIZE` in `ril_config.h` |
+| HTTP / MQTT / Socket connection fails | PDP context inactive or network not registered | Verify `SIM_STAT_READY`, GSM/GPRS registration, `RIL_NW_SetAPNEx()`, and `RIL_NW_OpenPDPContext()` succeed first |
 
 ---
 
 ## Contributing
 
-Contributions are welcome! Please:
-
-1. Fork the repository
-2. Create a feature branch
-3. Make your changes with proper documentation
-4. Test thoroughly (ideally on real hardware)
-5. Submit a pull request
-
----
+1. Fork the repository and create a feature branch.
+2. Run the PC test suite (`ctest --test-dir build --output-on-failure`) and verify ARM compilation.
+3. Open a pull request.
 
 ## License
 
-This project is licensed under the **MIT License** — see the [LICENSE](LICENSE) file for details.
+Licensed under the [MIT License](LICENSE).
