@@ -199,6 +199,25 @@ RIL_ATSndError RIL_SendBinaryData(const uint8_t* data, uint32_t dataLen,
                                   uint32_t timeOut);
 
 /**
+ * @brief Atomically send an AT command expecting a '>' prompt, transmit binary
+ *        data, and wait for the final response under a single RIL lock.
+ *
+ * @param atCmd [in]AT command string.
+ * @param atCmdLen [in]The length of AT command string.
+ * @param data [in]Pointer to the binary data to be sent.
+ * @param dataLen [in]Length of the binary data to be sent.
+ * @param atRsp_callBack [in]Callback function for handle the response.
+ * @param userData [out]User data passed to atRsp_callBack.
+ * @param promptTimeOut [in]Timeout (ms) waiting for '>' (0 = 5s default).
+ * @param dataTimeOut [in]Timeout (ms) waiting for final response (0 = 3min default).
+ * @return A member of RIL_ATSndError enum
+ */
+RIL_ATSndError RIL_SendATCmdWithBinaryData(const char* atCmd, uint32_t atCmdLen,
+                                           const uint8_t* data, uint32_t dataLen,
+                                           Callback_ATResponse atRsp_callBack, void* userData,
+                                           uint32_t promptTimeOut, uint32_t dataTimeOut);
+
+/**
  * @brief This function retrieves the specific error code after executing AT failed.
  *
  * @return uint16_t error code of the last AT command

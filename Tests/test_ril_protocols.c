@@ -1,5 +1,6 @@
 #include "ril.h"
 #include "ril_http.h"
+#include "ril_mqtt_client.h"
 #include "ril_sms.h"
 #include "ril_system.h"
 #include "ril_transport_mock.h"
@@ -111,10 +112,56 @@ void test_sms_send_text_heap_free(void) {
     TEST_ASSERT_EQUAL_UINT32(42, msgRef);
 }
 
+static void mqttResponder(const char* tx, uint32_t len, RIL_MockTransport* m, void* ud) {
+    (void) len;
+    (void) ud;
+    if (strncmp(tx, "AT+QMTRECV=0,0\r\n", 16) == 0) {
+        RIL_Mock_PushRxString(m, "+QMTRECV: 0,0,\"cmd/topic\",4,\"ABCD\"\r\n\r\nOK\r\n");
+    } else if (strncmp(tx, "AT+QMTPUBEX=", 12) == 0) {
+        RIL_Mock_PushRxString(m, "\r\n>");
+    } else if (strncmp(tx, "PING", 4) == 0) {
+        RIL_Mock_PushRxString(m, "OK\r\n+QMTPUBEX: 0,1,0\r\n");
+    } else if (strncmp(tx, "AT+QMTDISC=0\r\n", 14) == 0) {
+        RIL_Mock_PushRxString(m, "+QMTDISC: 0,-1\r\n");
+    } else if (strncmp(tx, "AT+QMTCLOSE=0\r\n", 15) == 0) {
+        RIL_Mock_PushRxString(m, "+QMTCLOSE: 0,0\r\n");
+    }
+}
+
+void test_mqtt_read_consumes_ok_then_publish_and_close_recovers(void) {
+    RIL_Mock_SetOnTx(&g_mock, mqttResponder, NULL);
+
+    char topic[64] = {0};
+    uint8_t buf[32] = {0};
+    uint16_t bufLen = sizeof(buf);
+    TEST_ASSERT_EQUAL(RIL_MQTT_ERR_OK,
+                      RIL_MQTT_ReadMessage(0, 0, topic, sizeof(topic), buf, &bufLen));
+    TEST_ASSERT_EQUAL_STRING("cmd/topic", topic);
+    TEST_ASSERT_EQUAL_UINT16(4, bufLen);
+    TEST_ASSERT_EQUAL_MEMORY("ABCD", buf, 4);
+    /* Trailing OK must already have been consumed from the RX stream */
+    TEST_ASSERT_EQUAL_UINT32(0, g_mock.transport.available(g_mock.transport.ctx));
+
+    RIL_MQTTClient cli;
+    TEST_ASSERT_EQUAL(RIL_MQTT_ERR_OK,
+                      RIL_MQTT_InitClient(&cli, "cid", "u", "p", 60, false));
+    cli.isConnected = true;
+    const uint8_t pub[4] = {'P', 'I', 'N', 'G'};
+    TEST_ASSERT_EQUAL(RIL_MQTT_ERR_OK,
+                      RIL_MQTT_Publish(&cli, 1, "tel/topic", pub, 4, QOS_1, false));
+
+    /* Even if AT+QMTDISC fails (+QMTDISC: 0,-1), RIL_MQTT_Close must still send AT+QMTCLOSE=0 */
+    RIL_Mock_ClearTxLog(&g_mock);
+    TEST_ASSERT_EQUAL(RIL_MQTT_ERR_OK, RIL_MQTT_Close(&cli));
+    TEST_ASSERT_NOT_NULL(strstr(RIL_Mock_GetTxLog(&g_mock), "AT+QMTCLOSE=0\r\n"));
+    TEST_ASSERT_FALSE(cli.isConnected);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_http_cfg_ssl_uses_single_sslctx_argument);
     RUN_TEST(test_sys_get_serial_number_exact_length_and_report_bounds);
     RUN_TEST(test_sms_send_text_heap_free);
+    RUN_TEST(test_mqtt_read_consumes_ok_then_publish_and_close_recovers);
     return UNITY_END();
 }

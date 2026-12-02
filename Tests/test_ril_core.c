@@ -387,6 +387,77 @@ void test_urc_callback_can_send_at_command_safely(void) {
     TEST_ASSERT_EQUAL_STRING("1", g_urcs[1].params[0].str);
 }
 
+static void leftoverOkOnlyResponder(const char* tx, uint32_t len, RIL_MockTransport* m, void* ud) {
+    (void) tx;
+    (void) len;
+    (void) ud;
+    RIL_Mock_PushRxString(m, "OK\r\n+QMTSTAT: 0,0\r\n");
+}
+
+void test_wait_for_prompt_does_not_succeed_on_leftover_ok(void) {
+    initStandard();
+    RIL_Mock_SetOnTx(&g_mock, leftoverOkOnlyResponder, NULL);
+
+    /* Without '>', leftover OK must not be mistaken for prompt success */
+    TEST_ASSERT_EQUAL(
+        RIL_AT_TIMEOUT,
+        RIL_SendATCmdWithPrompt(RIL_STR("AT+QMTPUBEX=0,1,1,0,\"t\",5"), NULL, NULL, 50));
+
+    /* +QMTSTAT URC seen while waiting for prompt must still be queued */
+    g_urcCount = 0;
+    RIL_ServiceRoutine();
+    TEST_ASSERT_EQUAL(1, g_urcCount);
+    TEST_ASSERT_EQUAL(URC_QMTSTAT, g_urcs[0].urcType);
+}
+
+static void atomicPromptBinaryResponder(const char* tx, uint32_t len, RIL_MockTransport* m,
+                                        void* ud) {
+    (void) len;
+    (void) ud;
+    if (strncmp(tx, "AT+QMTPUBEX=", 12) == 0) {
+        RIL_Mock_PushRxString(m, "\r\n>");
+    } else if (strncmp(tx, "HELLO", 5) == 0) {
+        RIL_Mock_PushRxString(m, "OK\r\n+QMTPUBEX: 0,1,0\r\n");
+    }
+}
+
+static int32_t qmtpubexCb(char* line, uint32_t len, void* ud) {
+    (void) len;
+    int* res = (int*) ud;
+    if (strncmp(line, "+QMTPUBEX:", 10) == 0) {
+        *res = 0;
+        return RIL_ATRSP_SUCCESS;
+    }
+    return RIL_ATRSP_CONTINUE;
+}
+
+void test_send_at_cmd_with_binary_data_atomic_flow(void) {
+    initStandard();
+    RIL_Mock_SetOnTx(&g_mock, atomicPromptBinaryResponder, NULL);
+
+    const uint8_t payload[5] = {'H', 'E', 'L', 'L', 'O'};
+    int res = -1;
+    TEST_ASSERT_EQUAL(
+        RIL_AT_SUCCESS,
+        RIL_SendATCmdWithBinaryData(RIL_STR("AT+QMTPUBEX=0,1,1,0,\"t\",5"), payload, 5,
+                                    qmtpubexCb, &res, 500, 500));
+    TEST_ASSERT_EQUAL(0, res);
+}
+
+static void promptErrorResponder(const char* tx, uint32_t len, RIL_MockTransport* m, void* ud) {
+    (void) tx;
+    (void) len;
+    (void) ud;
+    RIL_Mock_PushRxString(m, "ERROR\r\n");
+}
+
+void test_wait_for_prompt_aborts_on_error(void) {
+    initStandard();
+    RIL_Mock_SetOnTx(&g_mock, promptErrorResponder, NULL);
+    TEST_ASSERT_EQUAL(RIL_AT_FAILED,
+                      RIL_SendATCmdWithPrompt(RIL_STR("AT+QMTPUBEX=0,1,1,0,\"t\",5"), NULL, NULL, 500));
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_init_suppresses_boot_urcs_and_restarts_once);
@@ -400,5 +471,8 @@ int main(void) {
     RUN_TEST(test_many_short_urcs_fit_in_byte_ring);
     RUN_TEST(test_urc_ring_wrap_around_and_clean_drop);
     RUN_TEST(test_urc_callback_can_send_at_command_safely);
+    RUN_TEST(test_wait_for_prompt_does_not_succeed_on_leftover_ok);
+    RUN_TEST(test_send_at_cmd_with_binary_data_atomic_flow);
+    RUN_TEST(test_wait_for_prompt_aborts_on_error);
     return UNITY_END();
 }

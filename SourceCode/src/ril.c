@@ -619,19 +619,10 @@ static int32_t _RIL_WaitForTransmitComplete(uint32_t dataLen) {
 // Main API Functions
 // ============================================================================
 
-RIL_ATSndError _RIL_SendATCmd(const char* atCmd, uint32_t atCmdLen,
-                              Callback_ATResponse atRsp_callBack, void* userData,
-                              bool waitForPrompt, uint32_t timeOut) {
-    if (atCmd == NULL || atCmdLen == 0u) {
-        return RIL_AT_INVALID_PARAM;
-    }
-
-    // Acquire exclusive access
-    RIL_ATSndError accessResult = _RIL_AcquireAccess();
-    if (accessResult != RIL_AT_SUCCESS) {
-        return accessResult;
-    }
-
+static RIL_ATSndError _RIL_SendATCmdLocked(const char* atCmd, uint32_t atCmdLen,
+                                            Callback_ATResponse atRsp_callBack,
+                                            void* userData, bool waitForPrompt,
+                                            uint32_t timeOut) {
     char* cmdBuf = rilCtx.atCmdBuf;
     char* lineCache = rilCtx.atLineCache;
     RIL_LOG_TRACE("Sending AT command: %s", atCmd);
@@ -657,7 +648,6 @@ RIL_ATSndError _RIL_SendATCmd(const char* atCmd, uint32_t atCmdLen,
     }
     if (txErr < 0) {
         RIL_LOG_TRACE("AT command send failed");
-        _RIL_ReleaseAccess(true);
         return RIL_AT_FAILED;
     }
 
@@ -673,7 +663,6 @@ RIL_ATSndError _RIL_SendATCmd(const char* atCmd, uint32_t atCmdLen,
                                                       RIL_LINE_LEN, rilCtx.transport->ctx);
                 if (len > 0u) {
                     RIL_LOG_TRACE("Prompt character '>' detected");
-                    _RIL_ReleaseAccess(true);
                     return RIL_AT_SUCCESS;
                 }
             }
@@ -689,6 +678,27 @@ RIL_ATSndError _RIL_SendATCmd(const char* atCmd, uint32_t atCmdLen,
                         len--;
                     }
                     lineCache[len] = 0;
+
+                    if (waitForPrompt) {
+                        /* Drain pre-prompt lines (e.g. leftover OK, echo, URCs) without
+                         * treating them as prompt completion; abort only on error. */
+                        uint16_t errCode = 0;
+                        if (_lineIsError(lineCache, len, &errCode) > 0) {
+                            RIL_LOG_ERROR("AT command failed: %s", atCmd);
+                            _RIL_ERROR_SET(errCode);
+                            return RIL_AT_FAILED;
+                        }
+                        if (_lineIsURC(lineCache) && !_isOwnCommandResponse(atCmd, lineCache)) {
+                            _RIL_EnqueueUrc(lineCache);
+                        }
+                        if (atRsp_callBack != NULL) {
+                            int32_t ret = atRsp_callBack(lineCache, len, userData);
+                            if (ret == RIL_ATRSP_FAILED) {
+                                return RIL_AT_FAILED;
+                            }
+                        }
+                        continue;
+                    }
 
                     // Check for command echo or out-of-band URC before echo
                     if (!echoSeen) {
@@ -715,7 +725,6 @@ RIL_ATSndError _RIL_SendATCmd(const char* atCmd, uint32_t atCmdLen,
                         if (_lineIsError(lineCache, len, &errCode) > 0) {
                             RIL_LOG_ERROR("AT command failed: %s", atCmd);
                             _RIL_ERROR_SET(errCode);
-                            _RIL_ReleaseAccess(true);
                             return RIL_AT_FAILED;
                         }
 
@@ -741,15 +750,15 @@ RIL_ATSndError _RIL_SendATCmd(const char* atCmd, uint32_t atCmdLen,
                                 continue;
                             }
                             if (ret == RIL_ATRSP_FAILED) {
-                                _RIL_ReleaseAccess(true);
                                 return RIL_AT_FAILED;
                             }
                         }
                     }
 
                     RIL_LOG_TRACE("AT command success");
-                    _RIL_ReleaseAccess(true);
                     return RIL_AT_SUCCESS;
+                } else if (waitForPrompt && len == CRLFLen) {
+                    continue;
                 }
             } else if (rilCtx.operationMode == RIL_OperationMode_Binary &&
                        rilCtx.expectedBytes > 0u) {
@@ -775,15 +784,12 @@ RIL_ATSndError _RIL_SendATCmd(const char* atCmd, uint32_t atCmdLen,
                             if (ret == RIL_ATRSP_CONTINUE) {
                                 continue;
                             } else if (ret == RIL_ATRSP_SUCCESS) {
-                                _RIL_ReleaseAccess(true);
                                 return RIL_AT_SUCCESS;
                             } else {
-                                _RIL_ReleaseAccess(true);
                                 return RIL_AT_FAILED;
                             }
                         }
                         if (rilCtx.expectedBytes == 0u) {
-                            _RIL_ReleaseAccess(true);
                             return RIL_AT_SUCCESS;
                         }
                     }
@@ -794,23 +800,12 @@ RIL_ATSndError _RIL_SendATCmd(const char* atCmd, uint32_t atCmdLen,
     }
 
     RIL_LOG_TRACE("AT command timeout");
-    _RIL_ReleaseAccess(true);
     return RIL_AT_TIMEOUT;
 }
 
-RIL_ATSndError RIL_SendBinaryData(const uint8_t* data, uint32_t dataLen,
-                                  Callback_ATResponse atRsp_callBack, void* userData,
-                                  uint32_t timeOut) {
-    if (data == NULL && dataLen > 0u) {
-        return RIL_AT_INVALID_PARAM;
-    }
-
-    // Acquire exclusive access
-    RIL_ATSndError accessResult = _RIL_AcquireAccess();
-    if (accessResult != RIL_AT_SUCCESS) {
-        return accessResult;
-    }
-
+static RIL_ATSndError _RIL_SendBinaryDataLocked(const uint8_t* data, uint32_t dataLen,
+                                                Callback_ATResponse atRsp_callBack,
+                                                void* userData, uint32_t timeOut) {
     char* lineCache = rilCtx.atLineCache;
     RIL_LOG_TRACE("Sending raw data, length: %u", dataLen);
 
@@ -824,7 +819,6 @@ RIL_ATSndError RIL_SendBinaryData(const uint8_t* data, uint32_t dataLen,
     int32_t streamErr = _RIL_SendChunkedData(data, dataLen);
     if (streamErr < 0) {
         RIL_LOG_TRACE("Binary data send failed");
-        _RIL_ReleaseAccess(false);
         return RIL_AT_FAILED;
     }
 
@@ -834,7 +828,6 @@ RIL_ATSndError RIL_SendBinaryData(const uint8_t* data, uint32_t dataLen,
     streamErr = _RIL_WaitForTransmitComplete(dataLen);
     if (streamErr < 0) {
         RIL_LOG_TRACE("Binary data transmission failed");
-        _RIL_ReleaseAccess(false);
         return RIL_AT_FAILED;
     }
 
@@ -850,7 +843,65 @@ RIL_ATSndError RIL_SendBinaryData(const uint8_t* data, uint32_t dataLen,
         RIL_LOG_TRACE("Binary data failed");
     }
 
+    return result;
+}
+
+RIL_ATSndError _RIL_SendATCmd(const char* atCmd, uint32_t atCmdLen,
+                              Callback_ATResponse atRsp_callBack, void* userData,
+                              bool waitForPrompt, uint32_t timeOut) {
+    if (atCmd == NULL || atCmdLen == 0u) {
+        return RIL_AT_INVALID_PARAM;
+    }
+
+    RIL_ATSndError accessResult = _RIL_AcquireAccess();
+    if (accessResult != RIL_AT_SUCCESS) {
+        return accessResult;
+    }
+
+    RIL_ATSndError result =
+        _RIL_SendATCmdLocked(atCmd, atCmdLen, atRsp_callBack, userData, waitForPrompt, timeOut);
+    _RIL_ReleaseAccess(true);
+    return result;
+}
+
+RIL_ATSndError RIL_SendBinaryData(const uint8_t* data, uint32_t dataLen,
+                                  Callback_ATResponse atRsp_callBack, void* userData,
+                                  uint32_t timeOut) {
+    if (data == NULL && dataLen > 0u) {
+        return RIL_AT_INVALID_PARAM;
+    }
+
+    RIL_ATSndError accessResult = _RIL_AcquireAccess();
+    if (accessResult != RIL_AT_SUCCESS) {
+        return accessResult;
+    }
+
+    RIL_ATSndError result =
+        _RIL_SendBinaryDataLocked(data, dataLen, atRsp_callBack, userData, timeOut);
     _RIL_ReleaseAccess(false);
+    return result;
+}
+
+RIL_ATSndError RIL_SendATCmdWithBinaryData(const char* atCmd, uint32_t atCmdLen,
+                                           const uint8_t* data, uint32_t dataLen,
+                                           Callback_ATResponse atRsp_callBack, void* userData,
+                                           uint32_t promptTimeOut, uint32_t dataTimeOut) {
+    if (atCmd == NULL || atCmdLen == 0u || (data == NULL && dataLen > 0u)) {
+        return RIL_AT_INVALID_PARAM;
+    }
+
+    RIL_ATSndError accessResult = _RIL_AcquireAccess();
+    if (accessResult != RIL_AT_SUCCESS) {
+        return accessResult;
+    }
+
+    RIL_ATSndError result =
+        _RIL_SendATCmdLocked(atCmd, atCmdLen, NULL, NULL, true, promptTimeOut);
+    if (result == RIL_AT_SUCCESS) {
+        result = _RIL_SendBinaryDataLocked(data, dataLen, atRsp_callBack, userData, dataTimeOut);
+    }
+
+    _RIL_ReleaseAccess(true);
     return result;
 }
 

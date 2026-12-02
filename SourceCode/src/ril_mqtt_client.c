@@ -60,21 +60,28 @@ static int32_t ATHandler_QMTRECV(char* line, uint32_t len, void* userData) {
         pos = strchr(pos, ',');
         if (pos) {
             pos++;
-            uint16_t payloadLength = atoi(pos);
+            uint16_t payloadLength = (uint16_t) atoi(pos);
 
             // Skip to payload
             pos = strchr(pos, ',');
-            if (pos) {
-                pos += 2;
+            if (pos && pos < line + len) {
+                pos += (pos + 1 < line + len && pos[1] == '"') ? 2 : 1;
+                size_t avail = (pos <= line + len) ? (size_t) ((line + len) - pos) : 0u;
                 // Copy payload data
-                if (payloadLength <= data->maxPayloadLen) {
+                if (payloadLength <= avail && payloadLength <= data->maxPayloadLen) {
                     memcpy(data->payload, pos, payloadLength);
                     *(data->payloadLen) = payloadLength;
                     data->dataFound = true;
-                    return RIL_ATRSP_SUCCESS;
+                    return RIL_ATRSP_CONTINUE;
                 }
             }
         }
+    }
+    if (len == 2u && strncmp(line, "OK", 2) == 0) {
+        return RIL_ATRSP_SUCCESS;
+    }
+    if (strstr(line, "ERROR") != NULL) {
+        return RIL_ATRSP_FAILED;
     }
 
     return RIL_ATRSP_CONTINUE;
@@ -396,14 +403,12 @@ RIL_MQTT_Err RIL_MQTT_Publish(RIL_MQTTClient* client, uint16_t msgId, const char
 
     char cmd[256];
     int result = -1;
-    // send header
-    snprintf(cmd, sizeof(cmd), "AT+QMTPUBEX=%u,%u,%u,%u,\"%s\",%u", client->clientIdx, msgId, qos,
-             retain ? 1 : 0, topic, length);
-    if (RIL_SendATCmdWithPrompt(cmd, strlen(cmd), NULL, NULL, 10000) != RIL_AT_SUCCESS) {
-        return RIL_MQTT_ERR_PUB_AT;
-    }
-    // send payload and wait URC
-    if (RIL_SendBinaryData(payload, length, ATHandler_QMTPUBEX, &result, 30000) != RIL_AT_SUCCESS) {
+    // send header and binary payload atomically under a single RIL lock
+    snprintf(cmd, sizeof(cmd), "AT+QMTPUBEX=%u,%u,%u,%u,\"%s\",%lu", client->clientIdx, msgId,
+             qos, retain ? 1 : 0, topic, (unsigned long) length);
+    if (RIL_SendATCmdWithBinaryData(cmd, (uint32_t) strlen(cmd), payload, length,
+                                    ATHandler_QMTPUBEX, &result, 10000, 30000) !=
+        RIL_AT_SUCCESS) {
         return RIL_MQTT_ERR_PUB_AT;
     }
 
@@ -417,6 +422,9 @@ static int32_t ATHandler_QMTCLOSE(char* line, uint32_t len, void* userData) {
         sscanf(line, "+QMTCLOSE: %d,%d", &cid, pres);
         return RIL_ATRSP_SUCCESS;
     }
+    if (strstr(line, "ERROR") != NULL) {
+        return RIL_ATRSP_FAILED;
+    }
     return RIL_ATRSP_CONTINUE;
 }
 
@@ -425,19 +433,19 @@ RIL_MQTT_Err RIL_MQTT_Close(RIL_MQTTClient* client) {
         return RIL_MQTT_ERR_PARAM;
     }
 
-    RIL_MQTT_Err err = RIL_MQTT_Disconnect(client);
-    if (err != RIL_MQTT_ERR_OK) {
-        return err;
+    if (client->isConnected) {
+        (void) RIL_MQTT_Disconnect(client);
     }
 
     char cmd[32];
     int result = -1;
     snprintf(cmd, sizeof(cmd), "AT+QMTCLOSE=%u", client->clientIdx);
     if (RIL_SendATCmd(cmd, strlen(cmd), ATHandler_QMTCLOSE, &result, 10000) != RIL_AT_SUCCESS) {
+        client->isConnected = false;
         return RIL_MQTT_ERR_CLOSE_AT;
     }
+    client->isConnected = false;
     if (result == 0) {
-        client->isConnected = false;
         return RIL_MQTT_ERR_OK;
     } else {
         return RIL_MQTT_ERR_CLOSE_FAIL;
@@ -452,6 +460,9 @@ static int32_t ATHandler_QMTDISC(char* line, uint32_t len, void* userData) {
         sscanf(line, "+QMTDISC: %d,%d", &cid, &res);
         *pres = (res == 0 ? 0 : -1);
         return RIL_ATRSP_SUCCESS;
+    }
+    if (strstr(line, "ERROR") != NULL) {
+        return RIL_ATRSP_FAILED;
     }
     return RIL_ATRSP_CONTINUE;
 }
