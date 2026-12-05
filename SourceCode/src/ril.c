@@ -80,8 +80,11 @@ static bool _isOwnCommandResponse(const char* atCmd, const char* line) {
     if (nameLen <= 1u) {
         return false;
     }
-    return strncmp(line, cmdName, nameLen) == 0 &&
-           (line[nameLen] == ':' || line[nameLen] == '\0' || line[nameLen] == ' ');
+    /* "line" is the response and begins with '+', while cmdName points at the
+     * command name without the '+'. Compare past the '+' and index accordingly. */
+    return strncmp(line + 1, cmdName, nameLen) == 0 &&
+           (line[nameLen + 1u] == ':' || line[nameLen + 1u] == '\0' ||
+            line[nameLen + 1u] == ' ');
 }
 
 static int16_t _lineIsError(const char* line, uint32_t len, uint16_t* errCode);
